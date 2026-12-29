@@ -1,8 +1,18 @@
 # Kumpulan AI
 
-Aplikasi hub AI all-in-one dengan antarmuka futuristik berbahasa Indonesia: obrolan multi-AI (27 penyedia + mode paralel hingga 3 AI), pencarian web real-time, analisis file, Studio Gambar open-source, Studio Suara (TTS & dialog), Studio Animasi 60fps/video, pratinjau langsung HTML/SVG, template prompt, PWA installable, dan build **Android APK**.
+Aplikasi hub AI all-in-one dengan antarmuka futuristik berbahasa Indonesia: obrolan multi-AI (27 penyedia + mode paralel hingga 3 AI), pencarian web real-time, analisis file, Studio Gambar open-source, Studio Suara (TTS & dialog), Studio Animasi 60fps/video, pratinjau langsung HTML/SVG, template prompt, PWA installable, **build Android APK (Capacitor)**, dan **project Native Android Kotlin + Jetpack Compose (`native-android/`)**.
 
-## Cara Download File APK (Android) dari GitHub Actions
+## Cara Download APK Native Kotlin (Jetpack Compose) dari GitHub Actions
+
+1. Push/sync proyek ini ke repository GitHub Anda.
+2. Buka tab **Actions** di repository GitHub Anda.
+3. Pilih workflow **Build Native Kotlin Android APK** yang selesai (centang hijau).
+4. Scroll ke **Artifacts**, lalu unduh **`KumpulanAI-Native-APK`**.
+5. Ekstrak file `.zip` tersebut untuk mendapatkan **`KumpulanAI-Native-debug.apk`**, lalu instal di HP Android.
+
+Anda juga bisa membuka folder **`native-android/`** langsung di Android Studio untuk pengembangan dan build lokal.
+
+## Cara Download File APK (Capacitor) dari GitHub Actions
 
 1. Push/sync proyek ini ke repository GitHub Anda.
 2. Buka tab **Actions** di repository GitHub Anda.
