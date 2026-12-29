@@ -54,9 +54,21 @@ class ApiClient {
         } catch (_: Exception) {
             trimmed
         }
+        val lower = extracted.lowercase()
+        if (providerName.contains("Hugging Face", ignoreCase = true) || providerName.contains("Kokoro", ignoreCase = true)) {
+            if (code == 401) {
+                return "Token Hugging Face tidak valid (HTTP 401). Periksa token hf_... di Pusat Kunci API."
+            }
+            if (code == 403 && (lower.contains("permission") || lower.contains("inference") || lower.contains("scope"))) {
+                return "Token Hugging Face belum punya izin Inference Providers. Buka huggingface.co/settings/tokens → Fine-grained → centang 'Make calls to Inference Providers'."
+            }
+            if (code == 402) {
+                return "Kredit gratis bulanan Hugging Face habis (HTTP 402). Ganti ke mesin Gemini Image atau Suara HP/Gemini TTS."
+            }
+        }
         return when (code) {
             401, 403 -> "Kunci API $providerName tidak valid atau ditolak (HTTP $code). Periksa kunci di Pusat Kunci API."
-            402 -> "Kuota/saldo $providerName habis (HTTP 402). Pilih model gratis atau ganti ke Gemini / Groq."
+            402 -> "Kuota/saldo $providerName habis (HTTP 402). Pilih model gratis atau ganti ke Gemini."
             404 -> extracted.ifBlank { "Model atau endpoint $providerName tidak ditemukan (HTTP 404). Coba pilih model lain." }
             429 -> "Batas permintaan sementara $providerName tercapai (HTTP 429). Tunggu sebentar atau ganti model lain."
             else -> extracted.ifBlank { "Kesalahan server $providerName (HTTP $code)." }
@@ -895,66 +907,312 @@ class ApiClient {
         ChatStreamResult(accumulated.toString(), sources)
     }
 
+    private fun resolveHfProviderRoutes(modelId: String, token: String): List<Pair<String, String>> {
+        return runCatching {
+            val reqBuilder = Request.Builder()
+                .url("https://huggingface.co/api/models/$modelId?expand[]=inferenceProviderMapping")
+                .get()
+            if (token.isNotBlank()) reqBuilder.header("Authorization", "Bearer $token")
+            client.newCall(reqBuilder.build()).execute().use { res ->
+                if (!res.isSuccessful) return@use emptyList()
+                val obj = JSONObject(res.body?.string().orEmpty())
+                val mapping = obj.optJSONObject("inferenceProviderMapping") ?: return@use emptyList()
+                val priority = listOf("fal-ai", "deepinfra", "together", "replicate", "wavespeed", "hf-inference")
+                val found = mutableListOf<Pair<String, String>>()
+                val keys = mapping.keys()
+                while (keys.hasNext()) {
+                    val prov = keys.next()
+                    val info = mapping.optJSONObject(prov) ?: continue
+                    val status = info.optString("status", "")
+                    val providerId = info.optString("providerId", "").trim()
+                    if (status == "live" && providerId.isNotBlank()) {
+                        found.add(prov to providerId)
+                    }
+                }
+                found.sortedBy { (prov, _) ->
+                    val idx = priority.indexOf(prov)
+                    if (idx == -1) 99 else idx
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun downloadMediaUrl(url: String, fallbackMime: String): Pair<ByteArray, String> {
+        val req = Request.Builder().url(url).get().build()
+        client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) throw RuntimeException("Gagal mengunduh media hasil (HTTP ${res.code}).")
+            val bytes = res.body?.bytes() ?: throw RuntimeException("File media hasil kosong.")
+            if (bytes.isEmpty()) throw RuntimeException("File media hasil kosong.")
+            val ct = res.header("Content-Type").orEmpty().ifBlank { fallbackMime }
+            return bytes to ct
+        }
+    }
+
     suspend fun generateImage(
         serverBaseUrl: String,
         hfToken: String,
+        geminiKey: String,
+        engine: String,
         model: String,
         prompt: String,
         width: Int,
         height: Int
     ): GeneratedImage = withContext(Dispatchers.IO) {
+        val gKey = geminiKey.trim()
         val token = hfToken.trim()
-        if (token.isNotBlank()) {
-            val modelsToTry = listOf(model, "stabilityai/stable-diffusion-xl-base-1.0").distinct()
-            var lastErr: Exception? = null
-            for ((idx, targetModel) in modelsToTry.withIndex()) {
-                val payload = JSONObject()
-                    .put("inputs", prompt)
-                    .put("parameters", JSONObject().put("width", width).put("height", height))
-                val req = Request.Builder()
-                    .url("https://router.huggingface.co/hf-inference/models/$targetModel")
-                    .header("Authorization", "Bearer $token")
-                    .post(payload.toString().toRequestBody(jsonMedia))
-                    .build()
-                try {
-                    client.newCall(req).execute().use { res ->
-                        val contentType = res.header("Content-Type").orEmpty()
-                        if (!res.isSuccessful || contentType.contains("application/json", ignoreCase = true)) {
-                            val err = res.body?.string().orEmpty()
-                            if (res.code == 503) {
-                                throw RuntimeException("Model gambar sedang dimuat di Hugging Face. Coba tekan Buat Gambar sekali lagi.")
-                            }
-                            if ((res.code == 404 || res.code == 410) && idx < modelsToTry.lastIndex) {
-                                throw IllegalStateException("MODEL_ROUTE_UNAVAILABLE")
-                            }
-                            throw RuntimeException(parseReadableError(err, res.code, "Hugging Face"))
-                        }
-                        val bytes = res.body?.bytes() ?: throw RuntimeException("Gambar kosong.")
-                        if (bytes.isEmpty()) throw RuntimeException("Gambar kosong.")
-                        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                        return@withContext GeneratedImage(
-                            id = "img_${System.currentTimeMillis()}",
-                            prompt = prompt,
-                            model = targetModel,
-                            mimeType = contentType.ifBlank { "image/png" },
-                            base64Data = b64
-                        )
-                    }
-                } catch (e: Exception) {
-                    if (e.message == "MODEL_ROUTE_UNAVAILABLE" && idx < modelsToTry.lastIndex) {
-                        continue
-                    }
-                    lastErr = if (e is java.io.IOException) {
-                        RuntimeException(friendlyNetworkException(e, "Hugging Face", "router.huggingface.co"))
-                    } else {
-                        e
-                    }
-                    throw lastErr
-                }
-            }
-            throw (lastErr ?: RuntimeException("Gagal membuat gambar."))
+        val aspectRatio = when {
+            width > height -> "16:9"
+            height > width -> "9:16"
+            else -> "1:1"
         }
-        throw RuntimeException("Token Hugging Face gratis (hf_...) belum diisi. Buka Pusat Kunci API untuk mengisinya.")
+
+        val useGemini = engine == "gemini" || (engine == "auto" && token.isBlank())
+
+        if (useGemini) {
+            if (gKey.isNotBlank()) {
+                val geminiCandidates = listOf("gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation")
+                var lastErr: Exception? = null
+                for ((idx, gModel) in geminiCandidates.withIndex()) {
+                    val payload = JSONObject()
+                        .put(
+                            "contents",
+                            JSONArray().put(
+                                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                            )
+                        )
+                        .put(
+                            "generationConfig",
+                            JSONObject()
+                                .put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
+                                .put("imageConfig", JSONObject().put("aspectRatio", aspectRatio))
+                        )
+                    val req = Request.Builder()
+                        .url("https://generativelanguage.googleapis.com/v1beta/models/$gModel:generateContent?key=$gKey")
+                        .post(payload.toString().toRequestBody(jsonMedia))
+                        .build()
+                    try {
+                        client.newCall(req).execute().use { res ->
+                            val body = res.body?.string().orEmpty()
+                            if (!res.isSuccessful) {
+                                val msg = parseReadableError(body, res.code, "Gemini Image")
+                                if ((res.code == 404 || res.code == 400 || isModelUnavailableError(msg)) && idx < geminiCandidates.lastIndex) {
+                                    throw IllegalStateException("MODEL_FALLBACK")
+                                }
+                                throw RuntimeException(msg)
+                            }
+                            val root = JSONObject(body)
+                            val parts = root.optJSONArray("candidates")?.optJSONObject(0)
+                                ?.optJSONObject("content")?.optJSONArray("parts")
+                            var inlineObj: JSONObject? = null
+                            if (parts != null) {
+                                for (i in 0 until parts.length()) {
+                                    val p = parts.optJSONObject(i)
+                                    val cInline = p?.optJSONObject("inlineData") ?: p?.optJSONObject("inline_data")
+                                    if (cInline != null && cInline.optString("data", "").isNotBlank()) {
+                                        inlineObj = cInline
+                                        break
+                                    }
+                                }
+                            }
+                            val imgB64 = inlineObj?.optString("data", "").orEmpty()
+                            if (imgB64.isBlank()) throw RuntimeException("Gemini Image tidak mengembalikan gambar.")
+                            val mime = inlineObj?.optString("mimeType", "").orEmpty()
+                                .ifBlank { inlineObj?.optString("mime_type", "image/png").orEmpty() }
+                            return@withContext GeneratedImage(
+                                id = "img_${System.currentTimeMillis()}",
+                                prompt = prompt,
+                                model = gModel,
+                                mimeType = mime,
+                                base64Data = imgB64
+                            )
+                        }
+                    } catch (e: Exception) {
+                        if (e.message == "MODEL_FALLBACK" && idx < geminiCandidates.lastIndex) continue
+                        lastErr = if (e is java.io.IOException) {
+                            RuntimeException(friendlyNetworkException(e, "Gemini Image", "generativelanguage.googleapis.com"))
+                        } else {
+                            e
+                        }
+                        throw lastErr
+                    }
+                }
+                throw (lastErr ?: RuntimeException("Gagal membuat gambar dengan Gemini."))
+            }
+
+            // Fallback to server proxy Gemini Image if user hasn't entered personal Gemini key
+            val payload = JSONObject()
+                .put("model", "gemini-image")
+                .put("prompt", prompt)
+                .put("width", width)
+                .put("height", height)
+                .put("aspectRatio", aspectRatio)
+            val req = Request.Builder()
+                .url("${serverBaseUrl.trimEnd('/')}/api/generate-image")
+                .post(payload.toString().toRequestBody(jsonMedia))
+                .build()
+            try {
+                client.newCall(req).execute().use { res ->
+                    val body = res.body?.string().orEmpty()
+                    if (!res.isSuccessful || body.trimStart().startsWith("<")) {
+                        throw RuntimeException(parseReadableError(body, res.code, "Gemini Image"))
+                    }
+                    val obj = JSONObject(body)
+                    val imgB64 = obj.optString("imageBase64", "")
+                    if (imgB64.isBlank()) throw RuntimeException("Server tidak mengembalikan gambar.")
+                    return@withContext GeneratedImage(
+                        id = "img_${System.currentTimeMillis()}",
+                        prompt = prompt,
+                        model = obj.optString("model", "gemini-3.1-flash-lite-image"),
+                        mimeType = obj.optString("mimeType", "image/png"),
+                        base64Data = imgB64
+                    )
+                }
+            } catch (e: java.io.IOException) {
+                throw RuntimeException(friendlyNetworkException(e, "Server Kumpulan AI", serverBaseUrl))
+            }
+        }
+
+        if (token.isBlank()) {
+            throw RuntimeException("Token Hugging Face gratis (hf_...) belum diisi. Pilih mesin 'Gemini Image' atau isi token HF di Pusat Kunci API.")
+        }
+
+        val defaultRoutesByModel = mapOf(
+            "black-forest-labs/FLUX.1-schnell" to listOf("fal-ai" to "fal-ai/flux/schnell", "replicate" to "black-forest-labs/flux-schnell"),
+            "stabilityai/stable-diffusion-xl-base-1.0" to listOf("fal-ai" to "fal-ai/fast-sdxl"),
+            "black-forest-labs/FLUX.1-dev" to listOf("fal-ai" to "fal-ai/flux/dev", "replicate" to "black-forest-labs/flux-dev")
+        )
+        val discovered = resolveHfProviderRoutes(model, token)
+        val routes = (discovered + defaultRoutesByModel[model].orEmpty() + defaultRoutesByModel["black-forest-labs/FLUX.1-schnell"].orEmpty())
+            .distinctBy { it.first to it.second }
+
+        var lastErr: Exception? = null
+        for ((prov, providerId) in routes) {
+            try {
+                when (prov) {
+                    "fal-ai" -> {
+                        val payload = JSONObject()
+                            .put("prompt", prompt)
+                            .put("image_size", JSONObject().put("width", width).put("height", height))
+                        val req = Request.Builder()
+                            .url("https://router.huggingface.co/fal-ai/$providerId")
+                            .header("Authorization", "Bearer $token")
+                            .post(payload.toString().toRequestBody(jsonMedia))
+                            .build()
+                        client.newCall(req).execute().use { res ->
+                            val ct = res.header("Content-Type").orEmpty()
+                            if (!res.isSuccessful) {
+                                val err = res.body?.string().orEmpty()
+                                val msg = parseReadableError(err, res.code, "Hugging Face")
+                                if (res.code == 401 || res.code == 402 || res.code == 403) throw RuntimeException(msg)
+                                throw IllegalStateException(msg)
+                            }
+                            if (ct.contains("application/json", ignoreCase = true)) {
+                                val obj = JSONObject(res.body?.string().orEmpty())
+                                val imgObj = obj.optJSONArray("images")?.optJSONObject(0) ?: obj.optJSONObject("image")
+                                val imgUrl = imgObj?.optString("url").orEmpty().ifBlank { obj.optString("url", "") }
+                                val fallbackMime = imgObj?.optString("content_type", "image/jpeg").orEmpty().ifBlank { "image/jpeg" }
+                                if (imgUrl.startsWith("http")) {
+                                    val (bytes, mime) = downloadMediaUrl(imgUrl, fallbackMime)
+                                    val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                                    return@withContext GeneratedImage("img_${System.currentTimeMillis()}", prompt, model, mime, b64)
+                                }
+                            } else {
+                                val bytes = res.body?.bytes() ?: byteArrayOf()
+                                if (bytes.isNotEmpty()) {
+                                    val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                                    return@withContext GeneratedImage("img_${System.currentTimeMillis()}", prompt, model, ct.ifBlank { "image/png" }, b64)
+                                }
+                            }
+                        }
+                    }
+                    "replicate" -> {
+                        val payload = JSONObject().put(
+                            "input",
+                            JSONObject().put("prompt", prompt).put("aspect_ratio", aspectRatio)
+                        )
+                        val req = Request.Builder()
+                            .url("https://router.huggingface.co/replicate/v1/models/$providerId/predictions")
+                            .header("Authorization", "Bearer $token")
+                            .header("Prefer", "wait")
+                            .post(payload.toString().toRequestBody(jsonMedia))
+                            .build()
+                        client.newCall(req).execute().use { res ->
+                            if (!res.isSuccessful) {
+                                val err = res.body?.string().orEmpty()
+                                val msg = parseReadableError(err, res.code, "Hugging Face")
+                                if (res.code == 401 || res.code == 402 || res.code == 403) throw RuntimeException(msg)
+                                throw IllegalStateException(msg)
+                            }
+                            val obj = JSONObject(res.body?.string().orEmpty())
+                            val outArr = obj.optJSONArray("output")
+                            val outUrl = outArr?.optString(0).orEmpty().ifBlank { obj.optString("output", "") }
+                            if (outUrl.startsWith("http")) {
+                                val (bytes, mime) = downloadMediaUrl(outUrl, "image/webp")
+                                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                                return@withContext GeneratedImage("img_${System.currentTimeMillis()}", prompt, model, mime, b64)
+                            }
+                        }
+                    }
+                    "wavespeed" -> {
+                        val payload = JSONObject()
+                            .put("prompt", prompt)
+                            .put("size", "${width}*${height}")
+                            .put("enable_sync_mode", true)
+                        val req = Request.Builder()
+                            .url("https://router.huggingface.co/wavespeed/api/v3/$providerId")
+                            .header("Authorization", "Bearer $token")
+                            .post(payload.toString().toRequestBody(jsonMedia))
+                            .build()
+                        client.newCall(req).execute().use { res ->
+                            if (!res.isSuccessful) {
+                                val err = res.body?.string().orEmpty()
+                                val msg = parseReadableError(err, res.code, "Hugging Face")
+                                if (res.code == 401 || res.code == 402 || res.code == 403) throw RuntimeException(msg)
+                                throw IllegalStateException(msg)
+                            }
+                            val obj = JSONObject(res.body?.string().orEmpty())
+                            val outUrl = obj.optJSONObject("data")?.optJSONArray("outputs")?.optString(0).orEmpty()
+                                .ifBlank { obj.optJSONArray("outputs")?.optString(0).orEmpty() }
+                            if (outUrl.startsWith("http")) {
+                                val (bytes, mime) = downloadMediaUrl(outUrl, "image/jpeg")
+                                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                                return@withContext GeneratedImage("img_${System.currentTimeMillis()}", prompt, model, mime, b64)
+                            }
+                        }
+                    }
+                    else -> {
+                        val payload = JSONObject()
+                            .put("inputs", prompt)
+                            .put("parameters", JSONObject().put("width", width).put("height", height))
+                        val req = Request.Builder()
+                            .url("https://router.huggingface.co/hf-inference/models/$providerId")
+                            .header("Authorization", "Bearer $token")
+                            .post(payload.toString().toRequestBody(jsonMedia))
+                            .build()
+                        client.newCall(req).execute().use { res ->
+                            val ct = res.header("Content-Type").orEmpty()
+                            if (!res.isSuccessful || ct.contains("application/json", ignoreCase = true)) {
+                                val err = res.body?.string().orEmpty()
+                                val msg = parseReadableError(err, res.code, "Hugging Face")
+                                if (res.code == 401 || res.code == 402 || res.code == 403) throw RuntimeException(msg)
+                                throw IllegalStateException(msg)
+                            }
+                            val bytes = res.body?.bytes() ?: byteArrayOf()
+                            if (bytes.isNotEmpty()) {
+                                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                                return@withContext GeneratedImage("img_${System.currentTimeMillis()}", prompt, model, ct.ifBlank { "image/png" }, b64)
+                            }
+                        }
+                    }
+                }
+            } catch (e: RuntimeException) {
+                lastErr = e
+                if (e !is IllegalStateException) throw e
+            } catch (e: java.io.IOException) {
+                lastErr = RuntimeException(friendlyNetworkException(e, "Hugging Face", "router.huggingface.co"))
+            }
+        }
+        throw (lastErr ?: RuntimeException("Gagal membuat gambar dari Hugging Face Router. Coba pakai mesin Gemini Image."))
     }
 
     suspend fun generateTts(
@@ -971,83 +1229,198 @@ class ApiClient {
             if (token.isBlank()) {
                 throw RuntimeException("Token Hugging Face belum diisi. Gunakan Suara HP (Offline) atau isi token HF gratis di Pusat Kunci API.")
             }
-            val req = Request.Builder()
-                .url("https://router.huggingface.co/hf-inference/models/hexgrad/Kokoro-82M")
-                .header("Authorization", "Bearer $token")
-                .post(JSONObject().put("inputs", text).toString().toRequestBody(jsonMedia))
-                .build()
-            client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) {
-                    val err = res.body?.string().orEmpty()
-                    throw RuntimeException(parseReadableError(err, res.code))
+            val kokoroVoice = if (Regex("^[a-z]{2}_[a-z]+$", RegexOption.IGNORE_CASE).matches(voice.trim())) voice.trim() else "af_heart"
+            val discovered = resolveHfProviderRoutes("hexgrad/Kokoro-82M", token)
+            val routes = (discovered + listOf(
+                "deepinfra" to "hexgrad/Kokoro-82M",
+                "fal-ai" to "fal-ai/kokoro/american-english",
+                "together" to "hexgrad/kokoro-82m"
+            )).distinctBy { it.first }
+
+            var lastErr: Exception? = null
+            for ((prov, providerId) in routes) {
+                try {
+                    when (prov) {
+                        "deepinfra", "together" -> {
+                            val payload = JSONObject()
+                                .put("model", providerId)
+                                .put("input", text)
+                                .put("voice", kokoroVoice)
+                                .put("response_format", "mp3")
+                            val req = Request.Builder()
+                                .url("https://router.huggingface.co/$prov/v1/audio/speech")
+                                .header("Authorization", "Bearer $token")
+                                .post(payload.toString().toRequestBody(jsonMedia))
+                                .build()
+                            client.newCall(req).execute().use { res ->
+                                val ct = res.header("Content-Type").orEmpty()
+                                if (!res.isSuccessful || ct.contains("application/json", ignoreCase = true)) {
+                                    val err = res.body?.string().orEmpty()
+                                    val msg = parseReadableError(err, res.code, "Kokoro-82M")
+                                    if (res.code == 401 || res.code == 402 || res.code == 403) throw RuntimeException(msg)
+                                    throw IllegalStateException(msg)
+                                }
+                                val bytes = res.body?.bytes() ?: byteArrayOf()
+                                if (bytes.isNotEmpty()) {
+                                    val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                                    return@withContext b64 to ct.ifBlank { "audio/mpeg" }
+                                }
+                            }
+                        }
+                        "fal-ai" -> {
+                            val payload = JSONObject()
+                                .put("prompt", text)
+                                .put("voice", kokoroVoice)
+                            val req = Request.Builder()
+                                .url("https://router.huggingface.co/fal-ai/$providerId")
+                                .header("Authorization", "Bearer $token")
+                                .post(payload.toString().toRequestBody(jsonMedia))
+                                .build()
+                            client.newCall(req).execute().use { res ->
+                                val ct = res.header("Content-Type").orEmpty()
+                                if (!res.isSuccessful) {
+                                    val err = res.body?.string().orEmpty()
+                                    val msg = parseReadableError(err, res.code, "Kokoro-82M")
+                                    if (res.code == 401 || res.code == 402 || res.code == 403) throw RuntimeException(msg)
+                                    throw IllegalStateException(msg)
+                                }
+                                if (ct.contains("application/json", ignoreCase = true)) {
+                                    val obj = JSONObject(res.body?.string().orEmpty())
+                                    val audioObj = obj.optJSONObject("audio")
+                                    val audioUrl = audioObj?.optString("url").orEmpty().ifBlank { obj.optString("url", "") }
+                                    val fallbackMime = audioObj?.optString("content_type", "audio/wav").orEmpty().ifBlank { "audio/wav" }
+                                    if (audioUrl.startsWith("http")) {
+                                        val (bytes, mime) = downloadMediaUrl(audioUrl, fallbackMime)
+                                        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                                        return@withContext b64 to mime
+                                    }
+                                } else {
+                                    val bytes = res.body?.bytes() ?: byteArrayOf()
+                                    if (bytes.isNotEmpty()) {
+                                        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                                        return@withContext b64 to ct.ifBlank { "audio/wav" }
+                                    }
+                                }
+                            }
+                        }
+                        "replicate" -> {
+                            val payload = JSONObject().put(
+                                "input",
+                                JSONObject().put("text", text).put("voice", kokoroVoice)
+                            )
+                            val req = Request.Builder()
+                                .url("https://router.huggingface.co/replicate/v1/models/$providerId/predictions")
+                                .header("Authorization", "Bearer $token")
+                                .header("Prefer", "wait")
+                                .post(payload.toString().toRequestBody(jsonMedia))
+                                .build()
+                            client.newCall(req).execute().use { res ->
+                                if (!res.isSuccessful) {
+                                    val err = res.body?.string().orEmpty()
+                                    val msg = parseReadableError(err, res.code, "Kokoro-82M")
+                                    if (res.code == 401 || res.code == 402 || res.code == 403) throw RuntimeException(msg)
+                                    throw IllegalStateException(msg)
+                                }
+                                val obj = JSONObject(res.body?.string().orEmpty())
+                                val outUrl = obj.optJSONArray("output")?.optString(0).orEmpty().ifBlank { obj.optString("output", "") }
+                                if (outUrl.startsWith("http")) {
+                                    val (bytes, mime) = downloadMediaUrl(outUrl, "audio/wav")
+                                    val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                                    return@withContext b64 to mime
+                                }
+                            }
+                        }
+                    }
+                } catch (e: RuntimeException) {
+                    lastErr = e
+                    if (e !is IllegalStateException) throw e
+                } catch (e: java.io.IOException) {
+                    lastErr = RuntimeException(friendlyNetworkException(e, "Kokoro-82M", "router.huggingface.co"))
                 }
-                val bytes = res.body?.bytes() ?: throw RuntimeException("Audio kosong.")
-                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                return@withContext b64 to (res.header("Content-Type") ?: "audio/flac")
             }
+            throw (lastErr ?: RuntimeException("Gagal menghubungi Kokoro-82M di Hugging Face Router. Gunakan Gemini TTS atau Suara HP (Offline)."))
         }
 
         if (engine == "gemini-lite" && geminiKey.isNotBlank()) {
             val gKey = geminiKey.trim()
             val promptText = if (style.isNotBlank()) "Bacakan dengan gaya ($style): $text" else text
-            val payload = JSONObject()
-                .put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", promptText)))
+            val ttsModels = listOf("gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts")
+            var lastErr: Exception? = null
+            for ((idx, ttsModel) in ttsModels.withIndex()) {
+                val payload = JSONObject()
+                    .put(
+                        "contents",
+                        JSONArray().put(
+                            JSONObject().put("parts", JSONArray().put(JSONObject().put("text", promptText)))
+                        )
                     )
-                )
-                .put(
-                    "generationConfig",
-                    JSONObject()
-                        .put("responseModalities", JSONArray().put("AUDIO"))
-                        .put(
-                            "speechConfig",
-                            JSONObject().put(
-                                "voiceConfig",
+                    .put(
+                        "generationConfig",
+                        JSONObject()
+                            .put("responseModalities", JSONArray().put("AUDIO"))
+                            .put(
+                                "speechConfig",
                                 JSONObject().put(
-                                    "prebuiltVoiceConfig",
-                                    JSONObject().put("voiceName", voice.ifBlank { "Kore" })
+                                    "voiceConfig",
+                                    JSONObject().put(
+                                        "prebuiltVoiceConfig",
+                                        JSONObject().put("voiceName", voice.ifBlank { "Kore" })
+                                    )
                                 )
                             )
-                        )
-                )
-            val req = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=$gKey")
-                .post(payload.toString().toRequestBody(jsonMedia))
-                .build()
-            client.newCall(req).execute().use { res ->
-                val body = res.body?.string().orEmpty()
-                if (!res.isSuccessful) {
-                    throw RuntimeException(parseReadableError(body, res.code, "Gemini TTS"))
-                }
-                val root = JSONObject(body)
-                val parts = root.optJSONArray("candidates")?.optJSONObject(0)
-                    ?.optJSONObject("content")?.optJSONArray("parts")
-                var inlineObj: JSONObject? = null
-                if (parts != null) {
-                    for (i in 0 until parts.length()) {
-                        val p = parts.optJSONObject(i)
-                        val candidateInline = p?.optJSONObject("inlineData") ?: p?.optJSONObject("inline_data")
-                        if (candidateInline != null && candidateInline.optString("data", "").isNotBlank()) {
-                            inlineObj = candidateInline
-                            break
+                    )
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$ttsModel:generateContent?key=$gKey")
+                    .post(payload.toString().toRequestBody(jsonMedia))
+                    .build()
+                try {
+                    client.newCall(req).execute().use { res ->
+                        val body = res.body?.string().orEmpty()
+                        if (!res.isSuccessful) {
+                            val msg = parseReadableError(body, res.code, "Gemini TTS")
+                            if ((res.code == 404 || isModelUnavailableError(msg)) && idx < ttsModels.lastIndex) {
+                                throw IllegalStateException("MODEL_FALLBACK")
+                            }
+                            throw RuntimeException(msg)
                         }
+                        val root = JSONObject(body)
+                        val parts = root.optJSONArray("candidates")?.optJSONObject(0)
+                            ?.optJSONObject("content")?.optJSONArray("parts")
+                        var inlineObj: JSONObject? = null
+                        if (parts != null) {
+                            for (i in 0 until parts.length()) {
+                                val p = parts.optJSONObject(i)
+                                val candidateInline = p?.optJSONObject("inlineData") ?: p?.optJSONObject("inline_data")
+                                if (candidateInline != null && candidateInline.optString("data", "").isNotBlank()) {
+                                    inlineObj = candidateInline
+                                    break
+                                }
+                            }
+                        }
+                        val audioB64 = inlineObj?.optString("data", "").orEmpty()
+                        if (audioB64.isBlank()) throw RuntimeException("Gemini TTS tidak mengembalikan data audio.")
+                        val mime = inlineObj?.optString("mimeType", "").orEmpty()
+                            .ifBlank { inlineObj?.optString("mime_type", "audio/L16;rate=24000").orEmpty() }
+                        if (mime.contains("L16", ignoreCase = true) || mime.contains("pcm", ignoreCase = true)) {
+                            val sampleRate = Regex("rate=(\\d+)").find(mime)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 24000
+                            val pcmBytes = android.util.Base64.decode(audioB64, android.util.Base64.DEFAULT)
+                            val wavBytes = wrapPcmAsWav(pcmBytes, sampleRate)
+                            val wavB64 = android.util.Base64.encodeToString(wavBytes, android.util.Base64.NO_WRAP)
+                            return@withContext wavB64 to "audio/wav"
+                        }
+                        return@withContext audioB64 to mime
                     }
+                } catch (e: Exception) {
+                    if (e.message == "MODEL_FALLBACK" && idx < ttsModels.lastIndex) continue
+                    lastErr = if (e is java.io.IOException) {
+                        RuntimeException(friendlyNetworkException(e, "Gemini TTS", "generativelanguage.googleapis.com"))
+                    } else {
+                        e
+                    }
+                    throw lastErr
                 }
-                val audioB64 = inlineObj?.optString("data", "").orEmpty()
-                if (audioB64.isBlank()) throw RuntimeException("Gemini TTS tidak mengembalikan data audio.")
-                val mime = inlineObj?.optString("mimeType", "").orEmpty()
-                    .ifBlank { inlineObj?.optString("mime_type", "audio/L16;rate=24000").orEmpty() }
-                if (mime.contains("L16", ignoreCase = true) || mime.contains("pcm", ignoreCase = true)) {
-                    val sampleRate = Regex("rate=(\\d+)").find(mime)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 24000
-                    val pcmBytes = android.util.Base64.decode(audioB64, android.util.Base64.DEFAULT)
-                    val wavBytes = wrapPcmAsWav(pcmBytes, sampleRate)
-                    val wavB64 = android.util.Base64.encodeToString(wavBytes, android.util.Base64.NO_WRAP)
-                    return@withContext wavB64 to "audio/wav"
-                }
-                return@withContext audioB64 to mime
             }
+            throw (lastErr ?: RuntimeException("Gagal menghasilkan suara Gemini TTS."))
         }
 
         val payload = JSONObject().apply {

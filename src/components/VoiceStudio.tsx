@@ -17,7 +17,7 @@ import { apiUrl } from '../lib/api';
 
 interface VoiceStudioProps {
   apiKeys: ApiKeysState;
-  onOpenApiKeys: () => void;
+  onOpenApiKeys: (searchQuery?: string) => void;
   initialText?: string;
 }
 
@@ -48,6 +48,14 @@ const GEMINI_VOICES = [
   { id: 'Fenrir', label: 'Fenrir (Bersemangat)' },
 ];
 
+const KOKORO_VOICES = [
+  { id: 'af_heart', label: 'Heart · Wanita Hangat (US)' },
+  { id: 'af_bella', label: 'Bella · Wanita Jernih (US)' },
+  { id: 'am_adam', label: 'Adam · Pria Tegas (US)' },
+  { id: 'bf_emma', label: 'Emma · Wanita Elegan (UK)' },
+  { id: 'bm_george', label: 'George · Pria Narator (UK)' },
+];
+
 const LANGUAGES = [
   { code: 'id-ID', label: 'Bahasa Indonesia' },
   { code: 'en-US', label: 'English (US)' },
@@ -64,13 +72,28 @@ const STYLE_PRESETS = [
   'Lembut dan menenangkan untuk cerita sebelum tidur',
 ];
 
+const SCRIPT_PRESETS = [
+  {
+    label: 'Intro Kumpulan AI',
+    text: 'Selamat datang di Kumpulan AI. Sekarang Anda dapat mengubah teks menjadi suara alami atau membuat gambar dan animasi langsung dari satu tempat.',
+  },
+  {
+    label: 'Berita Singkat',
+    text: 'Perkembangan model AI open-source kini memungkinkan siapa saja menjalankan kecerdasan buatan yang cepat, hemat, dan aman untuk kreativitas sehari-hari.',
+  },
+  {
+    label: 'Kokoro English',
+    text: 'Welcome to Kumpulan AI Studio. Kokoro generates crisp, expressive neural speech with lightweight open-source weights.',
+  },
+];
+
 export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: VoiceStudioProps) {
   const [engine, setEngine] = useState<VoiceEngine>('gemini-lite');
   const [text, setText] = useState(
-    initialText ||
-      'Selamat datang di Kumpulan AI. Sekarang Anda dapat mengubah teks menjadi suara alami atau membuat animasi langsung dari satu tempat.'
+    initialText || SCRIPT_PRESETS[0].text
   );
   const [voice, setVoice] = useState('Kore');
+  const [kokoroVoice, setKokoroVoice] = useState('af_heart');
   const [language, setLanguage] = useState('id-ID');
   const [style, setStyle] = useState(STYLE_PRESETS[0]);
 
@@ -80,14 +103,14 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
       speaker: 'Raka',
       voice: 'Puck',
       style: 'Host podcast yang antusias dan ramah',
-      text: 'Halo semua! Hari ini kita bahas AI suara dan animasi yang gratis dan open source.',
+      text: 'Halo semua! Hari ini kita bahas AI suara dan gambar yang gratis dan open source.',
     },
     {
       id: 'd2',
       speaker: 'Sinta',
       voice: 'Kore',
       style: 'Rekan bicara yang cerdas dan santai',
-      text: 'Betul banget, sekarang siapa saja bisa bikin konten kreatif langsung dari browser tanpa ribet.',
+      text: 'Betul banget, sekarang siapa saja bisa bikin konten kreatif langsung tanpa ribet.',
     },
   ]);
 
@@ -121,7 +144,6 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const loadVoices = () => {
       const rawList = window.speechSynthesis.getVoices();
-      // Deduplicate voices that share identical name + lang (common on Linux/Chromium)
       const seen = new Set<string>();
       const uniqueList: SpeechSynthesisVoice[] = [];
       for (const v of rawList) {
@@ -269,8 +291,9 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
     window.speechSynthesis.speak(utter);
   };
 
-  const handleGenerate = async () => {
-    if (engine === 'browser') {
+  const handleGenerate = async (overrideEngine?: VoiceEngine) => {
+    const chosenEngine = overrideEngine || engine;
+    if (chosenEngine === 'browser') {
       handleBrowserSpeak();
       return;
     }
@@ -284,7 +307,7 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
       if (apiKeys.huggingface.trim()) headers['x-hf-token'] = apiKeys.huggingface.trim();
 
       const body =
-        engine === 'gemini-dialogue'
+        chosenEngine === 'gemini-dialogue'
           ? {
               engine: 'gemini-dialogue',
               dialogueLines: dialogueLines.map((l) => ({
@@ -295,9 +318,9 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
               })),
             }
           : {
-              engine,
+              engine: chosenEngine,
               text,
-              voice,
+              voice: chosenEngine === 'kokoro' ? kokoroVoice : voice,
               language,
               style,
             };
@@ -309,8 +332,8 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
       });
 
       const data = await res.json().catch(() => ({ error: 'Gagal membaca respons server.' }));
-      if (!res.ok) {
-        throw new Error(data.error || `Error HTTP ${res.status}`);
+      if (!res.ok || !data?.audioBase64) {
+        throw new Error(data?.error || `Error HTTP ${res.status}`);
       }
 
       const binary = atob(data.audioBase64);
@@ -323,14 +346,14 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
       const audioUrl = URL.createObjectURL(blob);
 
       const engineLabel =
-        engine === 'kokoro'
-          ? 'Kokoro-82M (Open-Source)'
-          : engine === 'gemini-dialogue'
+        chosenEngine === 'kokoro'
+          ? `Kokoro-82M · ${kokoroVoice}`
+          : chosenEngine === 'gemini-dialogue'
           ? 'Gemini Dialog 2 Suara'
           : `Gemini TTS · ${voice}`;
 
       const snippet =
-        engine === 'gemini-dialogue'
+        chosenEngine === 'gemini-dialogue'
           ? `${dialogueLines[0]?.speaker || 'Dialog'} & ${dialogueLines[1]?.speaker || 'Rekan'}`
           : text.trim().slice(0, 36);
 
@@ -371,26 +394,26 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
     { id: 'gemini-lite', label: 'Gemini TTS' },
     { id: 'gemini-dialogue', label: 'Dialog 2 Suara' },
     { id: 'kokoro', label: 'Kokoro-82M (HF)' },
-    { id: 'browser', label: 'Browser Gratis' },
+    { id: 'browser', label: 'Browser Offline' },
   ];
 
   return (
     <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
-      <div className="max-w-5xl mx-auto space-y-8">
+      <div className="max-w-5xl mx-auto space-y-8 animate-rise">
         {/* Heading */}
         <div className="space-y-1.5">
           <h1 className="text-2xl sm:text-3xl font-semibold font-display tracking-tight text-slate-950 dark:text-white">
             Studio Suara AI
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Ubah teks menjadi suara alami atau dialog podcast menggunakan Gemini TTS bawaan, Kokoro-82M open-source, atau sintesis browser offline.
+            Ubah teks menjadi suara alami atau dialog podcast menggunakan Gemini TTS bawaan, Kokoro-82M open-source (HF Inference Providers), atau sintesis browser offline.
           </p>
         </div>
 
         {/* Main Workspace Split */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Generator Controls */}
-          <div className="lg:col-span-7 space-y-5 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1320]">
+          <div className="lg:col-span-7 space-y-5 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 panel-surface">
             {/* Engine Switcher */}
             <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 overflow-x-auto">
               {engineTabs.map((tab) => {
@@ -418,11 +441,11 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
             {engine === 'kokoro' && !apiKeys.huggingface.trim() && (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl border border-amber-500/30 bg-amber-50 dark:bg-amber-950/25 text-xs text-amber-800 dark:text-amber-300">
                 <span>
-                  Kokoro-82M (Apache-2.0) memakai token Hugging Face gratis untuk dijalankan via Inference API.
+                  Kokoro-82M (Apache-2.0) memakai token Hugging Face (hf_...) dengan izin Inference Providers.
                 </span>
                 <button
                   type="button"
-                  onClick={onOpenApiKeys}
+                  onClick={() => onOpenApiKeys('Hugging Face')}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
@@ -454,6 +477,18 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
                     placeholder="Tulis teks yang ingin dibacakan oleh AI..."
                     className="w-full p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-950/80 text-sm outline-none focus:border-sky-500 leading-relaxed resize-y"
                   />
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {SCRIPT_PRESETS.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setText(preset.text)}
+                        className="px-2.5 py-1 rounded-lg text-[11px] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-sky-500/60 hover:text-sky-600 dark:hover:text-sky-400 transition-colors cursor-pointer"
+                      >
+                        + {preset.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {engine === 'gemini-lite' && (
@@ -519,6 +554,30 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
                   </div>
                 )}
 
+                {engine === 'kokoro' && (
+                  <div className="space-y-3">
+                    <div className="space-y-1">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                        Karakter Suara Kokoro-82M
+                      </label>
+                      <select
+                        value={kokoroVoice}
+                        onChange={(e) => setKokoroVoice(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-950/80 text-xs sm:text-sm outline-none focus:border-sky-500"
+                      >
+                        {KOKORO_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      Tips: Model <span className="font-mono text-slate-700 dark:text-slate-200">hexgrad/Kokoro-82M</span> dirutekan otomatis lewat DeepInfra / fal-ai di Hugging Face Router dan paling jernih untuk naskah Bahasa Inggris. Untuk Bahasa Indonesia alami, pakai tab Gemini TTS.
+                    </p>
+                  </div>
+                )}
+
                 {engine === 'browser' && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="sm:col-span-2 space-y-1">
@@ -573,12 +632,6 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
                       />
                     </div>
                   </div>
-                )}
-
-                {engine === 'kokoro' && (
-                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Tips: Model <span className="font-mono text-slate-700 dark:text-slate-200">hexgrad/Kokoro-82M</span> bekerja paling optimal untuk teks Bahasa Inggris dan menghasilkan audio berkualitas tinggi dengan lisensi Apache-2.0.
-                  </p>
                 )}
               </div>
             ) : (
@@ -669,15 +722,38 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
             )}
 
             {errorMsg && (
-              <div className="flex items-start gap-2 p-3 rounded-xl border border-rose-500/30 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
+              <div className="space-y-2 p-3 rounded-xl border border-rose-500/30 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </div>
+                <div className="flex flex-wrap gap-2 pl-6">
+                  <button
+                    type="button"
+                    onClick={() => onOpenApiKeys(engine === 'kokoro' ? 'Hugging Face' : 'Gemini')}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium cursor-pointer"
+                  >
+                    Atur Kunci API
+                  </button>
+                  {engine === 'kokoro' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEngine('gemini-lite');
+                        handleGenerate('gemini-lite');
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-rose-400/50 hover:bg-rose-500/10 font-medium cursor-pointer"
+                    >
+                      Pakai Gemini TTS
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
             <button
               type="button"
-              onClick={handleGenerate}
+              onClick={() => handleGenerate()}
               disabled={isLoading}
               className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-sm font-medium transition-colors cursor-pointer"
             >
@@ -702,7 +778,7 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
 
           {/* Right: Audio Player & History */}
           <div className="lg:col-span-5 space-y-4">
-            <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1320] space-y-4">
+            <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 panel-surface space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold font-display text-slate-900 dark:text-white">
                   Pemutar Audio
@@ -755,15 +831,15 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
                 </div>
               ) : (
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Belum ada audio yang dibuat. Tulis naskah di sebelah kiri lalu tekan Buat Suara AI untuk memutar dan mengunduh file WAV.
+                  Belum ada audio yang dibuat. Tulis naskah di sebelah kiri lalu tekan Buat Suara AI untuk memutar dan mengunduh file audio.
                 </p>
               )}
             </div>
 
             {/* Session History */}
             {clips.length > 0 && (
-              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1320] space-y-2.5">
-                <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 panel-surface space-y-2.5">
+                <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
                   Hasil Sesi Ini ({clips.length})
                 </h3>
                 <div className="space-y-1.5 max-h-56 overflow-y-auto">
@@ -814,7 +890,7 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
               Rekomendasi Model Suara Open-Source Terbaik
             </h2>
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              Hasil riset lisensi & kualitas terbaru
+              Hasil riset lisensi &amp; kualitas terbaru
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -824,7 +900,7 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
                 href={m.repoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="group p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1320] hover:border-sky-500/60 transition-colors flex flex-col justify-between gap-2"
+                className="group p-4 rounded-xl border border-slate-200 dark:border-slate-800 panel-surface hover:border-sky-500/60 transition-colors flex flex-col justify-between gap-2"
               >
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2">

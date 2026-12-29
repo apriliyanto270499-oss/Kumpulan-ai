@@ -611,10 +611,30 @@ object AiCatalog {
         OpenSourceResource("dphn / Dolphin", "https://huggingface.co/dphn", "Keluarga model Dolphin open-source.", "ollama run dolphin-llama3")
     )
 
+    val geminiImageModels = listOf(
+        AiModelOption("gemini-2.5-flash-image", "Gemini Image Flash (Cepat)")
+    )
+
     val imageModels = listOf(
         AiModelOption("black-forest-labs/FLUX.1-schnell", "FLUX.1 Schnell (Cepat)"),
         AiModelOption("stabilityai/stable-diffusion-xl-base-1.0", "SDXL Base 1.0"),
         AiModelOption("black-forest-labs/FLUX.1-dev", "FLUX.1 Dev (Detail)")
+    )
+
+    val geminiVoices = listOf(
+        AiModelOption("Kore", "Kore · Jernih"),
+        AiModelOption("Puck", "Puck · Ceria"),
+        AiModelOption("Zephyr", "Zephyr · Hangat"),
+        AiModelOption("Charon", "Charon · Tenang"),
+        AiModelOption("Fenrir", "Fenrir · Kuat")
+    )
+
+    val kokoroVoices = listOf(
+        AiModelOption("af_heart", "Heart (US Wanita)"),
+        AiModelOption("af_bella", "Bella (US Jernih)"),
+        AiModelOption("am_adam", "Adam (US Pria)"),
+        AiModelOption("bf_emma", "Emma (UK Wanita)"),
+        AiModelOption("bm_george", "George (UK Pria)")
     )
 
     val videoModels = listOf(

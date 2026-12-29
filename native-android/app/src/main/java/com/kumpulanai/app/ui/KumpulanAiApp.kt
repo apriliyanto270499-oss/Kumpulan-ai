@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.speech.RecognizerIntent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -27,6 +28,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -48,6 +51,28 @@ fun KumpulanAiApp(vm: AppViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val session = vm.currentSession()
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
+
+    val anyDialogOpen = vm.showApiKeysModal || vm.showModelPicker || vm.showTemplatesModal || vm.showProfileModal
+    BackHandler(enabled = !anyDialogOpen) {
+        when {
+            drawerState.isOpen -> {
+                scope.launch { drawerState.close() }
+            }
+            vm.activeScreen != AppScreen.CHAT -> {
+                vm.activeScreen = AppScreen.CHAT
+            }
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs < 2000L) {
+                    (context as? Activity)?.finish()
+                } else {
+                    lastBackPressMs = now
+                    vm.showToast("Tekan kembali sekali lagi untuk keluar.")
+                }
+            }
+        }
+    }
 
     LaunchedEffect(vm.statusToast) {
         val msg = vm.statusToast ?: return@LaunchedEffect
@@ -310,22 +335,50 @@ fun KumpulanAiApp(vm: AppViewModel) {
                             }
                         },
                         actions = {
-                            IconButton(onClick = { vm.showApiKeysModal = true }) {
-                                Icon(
-                                    Icons.Rounded.Key,
-                                    "Pusat Kunci API",
-                                    tint = if (!activeReady && vm.activeScreen == AppScreen.CHAT) KumpulanColors.Amber else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (vm.activeScreen == AppScreen.CHAT) {
-                                Box {
-                                    IconButton(onClick = { showTopMenu = true }) {
-                                        Icon(Icons.Rounded.MoreVert, "Opsi lainnya")
-                                    }
-                                    DropdownMenu(
-                                        expanded = showTopMenu,
-                                        onDismissRequest = { showTopMenu = false }
+                            val showUrgentKeyPrompt = (vm.activeScreen == AppScreen.CHAT && !activeReady) ||
+                                (vm.activeScreen != AppScreen.CHAT && vm.readyProviderCount() == 0 && vm.apiKeys["huggingface"].isNullOrBlank())
+
+                            if (showUrgentKeyPrompt) {
+                                Surface(
+                                    onClick = { vm.showApiKeysModal = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = KumpulanColors.Amber.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, KumpulanColors.Amber.copy(alpha = 0.45f)),
+                                    modifier = Modifier.padding(end = 4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
+                                        Icon(Icons.Rounded.Key, "Pasang Kunci API", tint = KumpulanColors.Amber, modifier = Modifier.size(15.dp))
+                                        Text("Pasang Key", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = KumpulanColors.Amber)
+                                    }
+                                }
+                            }
+
+                            Box {
+                                IconButton(onClick = { showTopMenu = true }) {
+                                    Icon(Icons.Rounded.MoreVert, "Opsi lainnya")
+                                }
+                                DropdownMenu(
+                                    expanded = showTopMenu,
+                                    onDismissRequest = { showTopMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "Pusat Kunci API (${vm.readyProviderCount()})",
+                                                fontSize = 13.sp
+                                            )
+                                        },
+                                        leadingIcon = { Icon(Icons.Rounded.Key, null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            showTopMenu = false
+                                            vm.showApiKeysModal = true
+                                        }
+                                    )
+                                    if (vm.activeScreen == AppScreen.CHAT) {
                                         DropdownMenuItem(
                                             text = { Text("Template Prompt", fontSize = 13.sp) },
                                             leadingIcon = { Icon(Icons.Rounded.MenuBook, null, modifier = Modifier.size(18.dp)) },
@@ -356,22 +409,22 @@ fun KumpulanAiApp(vm: AppViewModel) {
                                                 context.startActivity(Intent.createChooser(share, "Bagikan Obrolan"))
                                             }
                                         )
-                                        HorizontalDivider()
-                                        DropdownMenuItem(
-                                            text = { Text(if (vm.darkMode) "Mode Terang" else "Mode Gelap", fontSize = 13.sp) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    if (vm.darkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                                                    null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            onClick = {
-                                                showTopMenu = false
-                                                vm.toggleDarkMode()
-                                            }
-                                        )
                                     }
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text(if (vm.darkMode) "Mode Terang" else "Mode Gelap", fontSize = 13.sp) },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (vm.darkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                                null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            showTopMenu = false
+                                            vm.toggleDarkMode()
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -457,6 +510,8 @@ private fun ChatScreenContent(
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(session.messages.size, vm.streamingText.length) {
         if (session.messages.isNotEmpty() || vm.isGenerating) {
@@ -735,7 +790,13 @@ private fun ChatScreenContent(
                             }
                         } else {
                             Surface(
-                                onClick = { if (canSend) vm.sendMessage() },
+                                onClick = {
+                                    if (canSend) {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        vm.sendMessage()
+                                    }
+                                },
                                 enabled = canSend,
                                 shape = CircleShape,
                                 color = if (canSend) KumpulanColors.Sky else MaterialTheme.colorScheme.surfaceVariant,
@@ -869,6 +930,55 @@ private fun EmptyChatOnboarding(vm: AppViewModel, activeReady: Boolean) {
                     }
                 }
             }
+        } else {
+            val readyProv = AiCatalog.findProvider(vm.currentSession().providerId)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = KumpulanColors.Emerald.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, KumpulanColors.Emerald.copy(alpha = 0.30f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, null, tint = KumpulanColors.Emerald, modifier = Modifier.size(17.dp))
+                        Text(
+                            "${readyProv.shortName} aktif & siap menjawab",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = KumpulanColors.Emerald
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { vm.showTemplatesModal = true },
+                            modifier = Modifier.weight(1f).height(38.dp),
+                            shape = RoundedCornerShape(11.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text("Template", fontSize = 12.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { vm.activeScreen = AppScreen.IMAGE },
+                            modifier = Modifier.weight(1f).height(38.dp),
+                            shape = RoundedCornerShape(11.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text("Buat Gambar", fontSize = 12.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { vm.activeScreen = AppScreen.VOICE },
+                            modifier = Modifier.weight(1f).height(38.dp),
+                            shape = RoundedCornerShape(11.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text("Buat Suara", fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -920,7 +1030,8 @@ private fun ErrorRecoveryBubble(msg: ChatMessage, vm: AppViewModel, session: Cha
         .ifBlank { "Gagal menghubungi penyedia AI." }
     val provId = msg.providerId ?: session.providerId
     val modelName = AiCatalog.modelLabel(provId, msg.modelId ?: session.modelId, vm.customModel)
-    val needsKey = !vm.isProviderReady(provId) ||
+    val provReadyNow = vm.isProviderReady(provId)
+    val needsKey = !provReadyNow ||
         cleanMsg.contains("kunci api", ignoreCase = true) ||
         cleanMsg.contains("belum diisi", ignoreCase = true) ||
         cleanMsg.contains("401") ||
@@ -944,9 +1055,15 @@ private fun ErrorRecoveryBubble(msg: ChatMessage, vm: AppViewModel, session: Cha
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                IconButton(
+                    onClick = { vm.dismissMessage(msg.id) },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(Icons.Rounded.Close, "Tutup pesan error", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             Text(cleanMsg, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurface)
-            if (needsKey) {
+            if (needsKey && !provReadyNow) {
                 Button(
                     onClick = { vm.showApiKeysModal = true },
                     colors = ButtonDefaults.buttonColors(containerColor = KumpulanColors.Sky),
@@ -984,28 +1101,28 @@ private fun ErrorRecoveryBubble(msg: ChatMessage, vm: AppViewModel, session: Cha
                 }
             } else {
                 Button(
-                    onClick = { vm.showModelPicker = true },
+                    onClick = { vm.regenerateReply(msg) },
                     colors = ButtonDefaults.buttonColors(containerColor = KumpulanColors.Sky),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().height(42.dp)
                 ) {
-                    Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Ganti Model AI", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Coba Lagi", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { vm.regenerateReply(msg) },
+                        onClick = { vm.showModelPicker = true },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f).height(40.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
-                        Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("Coba Lagi", fontSize = 12.sp, maxLines = 1)
+                        Text("Ganti AI", fontSize = 12.sp, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = { vm.showApiKeysModal = true },

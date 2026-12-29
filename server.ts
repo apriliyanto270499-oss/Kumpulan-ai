@@ -918,7 +918,87 @@ async function startServer() {
     }
   });
 
-  // Text-to-Speech endpoint (Gemini 3.8 TTS built-in + Open-Source Kokoro-82M via Hugging Face)
+  function wrapPcmAsWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitsPerSample = 16): Buffer {
+    const byteRate = (sampleRate * channels * bitsPerSample) / 8;
+    const blockAlign = (channels * bitsPerSample) / 8;
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + pcm.length, 4);
+    header.write('WAVE', 8);
+    header.write('fmt ', 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(channels, 22);
+    header.writeUInt32LE(sampleRate, 24);
+    header.writeUInt32LE(byteRate, 28);
+    header.writeUInt16LE(blockAlign, 32);
+    header.writeUInt16LE(bitsPerSample, 34);
+    header.write('data', 36);
+    header.writeUInt32LE(pcm.length, 40);
+    return Buffer.concat([header, pcm]);
+  }
+
+  function formatHfReadableError(raw: string, status: number, fallbackLabel = 'Hugging Face'): string {
+    const base = extractReadableError(raw, status);
+    const lower = `${raw} ${base}`.toLowerCase();
+    if (status === 401) {
+      return 'Token Hugging Face tidak valid (HTTP 401). Periksa kembali token hf_... di Pusat Kunci API.';
+    }
+    if (status === 403 && (lower.includes('permission') || lower.includes('inference') || lower.includes('scope'))) {
+      return 'Token Hugging Face belum memiliki izin Inference Providers. Buka huggingface.co/settings/tokens, buat/edit token Fine-grained, lalu aktifkan "Make calls to Inference Providers".';
+    }
+    if (status === 402) {
+      return 'Kredit gratis bulanan Hugging Face Inference habis (HTTP 402). Gunakan mode Gemini (Gratis bawaan) di Studio ini sebagai gantinya.';
+    }
+    if (status === 503) {
+      return `${fallbackLabel} sedang memuat model. Tunggu beberapa detik lalu coba ulangi.`;
+    }
+    return base || `Kesalahan ${fallbackLabel} (HTTP ${status}).`;
+  }
+
+  interface HfProviderRoute {
+    provider: string;
+    providerId: string;
+  }
+
+  async function resolveHfProviderRoutes(modelId: string, token: string): Promise<HfProviderRoute[]> {
+    try {
+      const r = await fetch(`https://huggingface.co/api/models/${modelId}?expand[]=inferenceProviderMapping`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!r.ok) return [];
+      const data: any = await r.json();
+      const mapping = data?.inferenceProviderMapping;
+      if (!mapping || typeof mapping !== 'object') return [];
+      const priority = ['fal-ai', 'deepinfra', 'together', 'replicate', 'wavespeed', 'hf-inference'];
+      const routes: HfProviderRoute[] = [];
+      for (const [prov, info] of Object.entries<any>(mapping)) {
+        if (info?.status === 'live' && typeof info?.providerId === 'string' && info.providerId.trim()) {
+          routes.push({ provider: prov, providerId: info.providerId.trim() });
+        }
+      }
+      routes.sort((a, b) => {
+        const ia = priority.indexOf(a.provider);
+        const ib = priority.indexOf(b.provider);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      });
+      return routes;
+    } catch {
+      return [];
+    }
+  }
+
+  async function downloadBinaryUrl(url: string, fallbackMime: string): Promise<{ buffer: Buffer; mimeType: string }> {
+    const r = await fetch(url);
+    if (!r.ok) {
+      throw new Error(`Gagal mengunduh hasil media (${r.status}).`);
+    }
+    const mimeType = r.headers.get('content-type') || fallbackMime;
+    const buffer = Buffer.from(await r.arrayBuffer());
+    return { buffer, mimeType };
+  }
+
+  // Text-to-Speech endpoint (Gemini 3.8/2.5 TTS built-in + Open-Source Kokoro-82M via Hugging Face Inference Providers)
   app.post('/api/tts', async (req, res) => {
     try {
       const {
@@ -951,43 +1031,131 @@ async function startServer() {
           });
         }
 
-        const hfRes = await fetch('https://router.huggingface.co/hf-inference/models/hexgrad/Kokoro-82M', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${hfToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            inputs: cleanText,
-          }),
-        });
+        const kokoroVoice = voice && /^[a-z]{2}_[a-z]+$/i.test(voice) ? voice : 'af_heart';
+        const discovered = await resolveHfProviderRoutes('hexgrad/Kokoro-82M', hfToken);
+        const candidates: HfProviderRoute[] = [
+          ...discovered,
+          { provider: 'deepinfra', providerId: 'hexgrad/Kokoro-82M' },
+          { provider: 'fal-ai', providerId: 'fal-ai/kokoro/american-english' },
+          { provider: 'together', providerId: 'hexgrad/kokoro-82m' },
+        ].filter((item, idx, arr) => arr.findIndex((x) => x.provider === item.provider) === idx);
 
-        if (!hfRes.ok) {
-          const errText = await hfRes.text();
-          if (hfRes.status === 503) {
-            return res.status(503).json({
-              error: 'Model Kokoro-82M sedang memuat di server Hugging Face. Tunggu beberapa detik lalu coba lagi.',
-            });
+        let lastStatus = 500;
+        let lastErr = 'Gagal menghubungi server Kokoro-82M.';
+
+        for (const route of candidates) {
+          try {
+            if (route.provider === 'deepinfra' || route.provider === 'together') {
+              const r = await fetch(`https://router.huggingface.co/${route.provider}/v1/audio/speech`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${hfToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  model: route.providerId,
+                  input: cleanText,
+                  voice: kokoroVoice,
+                  response_format: 'mp3',
+                }),
+              });
+              if (r.ok) {
+                const ct = r.headers.get('content-type') || 'audio/mpeg';
+                if (!ct.includes('application/json')) {
+                  const buf = Buffer.from(await r.arrayBuffer());
+                  if (buf.length > 0) {
+                    return res.json({
+                      audioBase64: buf.toString('base64'),
+                      mimeType: ct.startsWith('audio/') ? ct : 'audio/mpeg',
+                      engine: 'kokoro',
+                    });
+                  }
+                }
+              }
+              lastStatus = r.status;
+              lastErr = formatHfReadableError(await r.text(), r.status, 'Kokoro-82M');
+              if (r.status === 401 || r.status === 402 || r.status === 403) break;
+            } else if (route.provider === 'fal-ai') {
+              const r = await fetch(`https://router.huggingface.co/fal-ai/${route.providerId}`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${hfToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  prompt: cleanText,
+                  voice: kokoroVoice,
+                }),
+              });
+              if (r.ok) {
+                const ct = r.headers.get('content-type') || '';
+                if (ct.includes('application/json')) {
+                  const data: any = await r.json();
+                  const audioUrl = data?.audio?.url || data?.audio_url || data?.url;
+                  if (typeof audioUrl === 'string' && audioUrl.startsWith('http')) {
+                    const dl = await downloadBinaryUrl(audioUrl, data?.audio?.content_type || 'audio/wav');
+                    return res.json({
+                      audioBase64: dl.buffer.toString('base64'),
+                      mimeType: dl.mimeType,
+                      engine: 'kokoro',
+                    });
+                  }
+                } else {
+                  const buf = Buffer.from(await r.arrayBuffer());
+                  if (buf.length > 0) {
+                    return res.json({
+                      audioBase64: buf.toString('base64'),
+                      mimeType: ct.startsWith('audio/') ? ct : 'audio/wav',
+                      engine: 'kokoro',
+                    });
+                  }
+                }
+              } else {
+                lastStatus = r.status;
+                lastErr = formatHfReadableError(await r.text(), r.status, 'Kokoro-82M');
+                if (r.status === 401 || r.status === 402 || r.status === 403) break;
+              }
+            } else if (route.provider === 'replicate') {
+              const r = await fetch(`https://router.huggingface.co/replicate/v1/models/${route.providerId}/predictions`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${hfToken}`,
+                  'Content-Type': 'application/json',
+                  Prefer: 'wait',
+                },
+                body: JSON.stringify({
+                  input: { text: cleanText, voice: kokoroVoice },
+                }),
+              });
+              if (r.ok) {
+                const data: any = await r.json();
+                const outUrl = Array.isArray(data?.output) ? data.output[0] : data?.output;
+                if (typeof outUrl === 'string' && outUrl.startsWith('http')) {
+                  const dl = await downloadBinaryUrl(outUrl, 'audio/wav');
+                  return res.json({
+                    audioBase64: dl.buffer.toString('base64'),
+                    mimeType: dl.mimeType,
+                    engine: 'kokoro',
+                  });
+                }
+              } else {
+                lastStatus = r.status;
+                lastErr = formatHfReadableError(await r.text(), r.status, 'Kokoro-82M');
+                if (r.status === 401 || r.status === 402 || r.status === 403) break;
+              }
+            }
+          } catch (err: any) {
+            lastErr = err?.message || lastErr;
           }
-          return res.status(hfRes.status).json({
-            error: extractReadableError(errText, hfRes.status),
-          });
         }
 
-        const mimeType = hfRes.headers.get('content-type') || 'audio/flac';
-        const arrayBuf = await hfRes.arrayBuffer();
-        const audioBase64 = Buffer.from(arrayBuf).toString('base64');
-        return res.json({
-          audioBase64,
-          mimeType,
-          engine: 'kokoro',
-        });
+        return res.status(lastStatus >= 400 ? lastStatus : 502).json({ error: lastErr });
       }
 
       // Gemini TTS requires either user key or server GEMINI_API_KEY
-      const hasEffectiveKey = Boolean(userGeminiKey || (process.env.GEMINI_API_KEY || '').trim());
-      if (!hasEffectiveKey) {
-        return res.status(400).json({ error: 'Kunci API Gemini belum tersedia di server.' });
+      const effectiveKey = userGeminiKey || (process.env.GEMINI_API_KEY || '').trim();
+      if (!effectiveKey) {
+        return res.status(400).json({ error: 'Kunci API Gemini belum tersedia. Tambahkan kunci Gemini gratis di Pusat Kunci API.' });
       }
 
       const client = userGeminiKey
@@ -1012,83 +1180,171 @@ async function startServer() {
           if (!uniqueSpeakers.has(sp)) uniqueSpeakers.set(sp, l.voice || 'Kore');
         });
 
-        const interaction = await client.interactions.create({
-          model: 'gemini-3.8-flash-tts',
-          input: lines.map((l) => ({
-            type: 'text',
-            text: `${l.speaker.trim() || 'Pembicara'}: ${l.text.trim()}`,
-            annotations: [
-              {
-                type: 'speech_metadata',
-                speaker: l.speaker.trim() || 'Pembicara',
-                style: l.style?.trim() || 'Natural, ekspresif, dialog podcast santai',
+        try {
+          const interaction = await client.interactions.create({
+            model: 'gemini-3.8-flash-tts',
+            input: lines.map((l) => ({
+              type: 'text',
+              text: `${l.speaker.trim() || 'Pembicara'}: ${l.text.trim()}`,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  speaker: l.speaker.trim() || 'Pembicara',
+                  style: l.style?.trim() || 'Natural, ekspresif, dialog podcast santai',
+                },
+              ],
+            })),
+            response_format: { type: 'audio' },
+            generation_config: {
+              speech_config: {
+                speakers: Array.from(uniqueSpeakers.entries()).map(([speaker, spVoice]) => ({
+                  speaker,
+                  voice: spVoice,
+                })),
               },
-            ],
-          })),
+            },
+            store: false,
+          });
+
+          const audio = interaction.output_audio;
+          if (!audio?.data) {
+            throw new Error('Gemini TTS tidak mengembalikan data audio.');
+          }
+          const rawMime = audio.mime_type || 'audio/wav';
+          if (rawMime.toLowerCase().includes('l16') || rawMime.toLowerCase().includes('pcm')) {
+            const rateMatch = rawMime.match(/rate=(\d+)/i);
+            const rate = rateMatch ? Number(rateMatch[1]) : 24000;
+            const wav = wrapPcmAsWav(Buffer.from(audio.data, 'base64'), rate);
+            return res.json({ audioBase64: wav.toString('base64'), mimeType: 'audio/wav', engine: 'gemini-dialogue' });
+          }
+          return res.json({
+            audioBase64: audio.data,
+            mimeType: rawMime,
+            engine: 'gemini-dialogue',
+          });
+        } catch (primaryErr) {
+          // Public AI Studio API Key fallback: gemini-2.5-flash-preview-tts multiSpeakerVoiceConfig
+          const scriptText = lines
+            .map((l) => `${l.speaker.trim() || 'Pembicara'}: ${l.text.trim()}`)
+            .join('\n');
+          const speakerConfigs = Array.from(uniqueSpeakers.entries()).slice(0, 2).map(([speaker, spVoice]) => ({
+            speaker,
+            voiceConfig: { prebuiltVoiceConfig: { voiceName: spVoice || 'Kore' } },
+          }));
+          const fallbackRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${effectiveKey}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: `Bacakan percakapan berikut secara natural:\n${scriptText}` }] }],
+                generationConfig: {
+                  responseModalities: ['AUDIO'],
+                  speechConfig: {
+                    multiSpeakerVoiceConfig: { speakerVoiceConfigs: speakerConfigs },
+                  },
+                },
+              }),
+            }
+          );
+          if (!fallbackRes.ok) {
+            throw primaryErr;
+          }
+          const fData: any = await fallbackRes.json();
+          const inline = fData?.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData || p?.inline_data);
+          const inlineObj = inline?.inlineData || inline?.inline_data;
+          if (!inlineObj?.data) throw primaryErr;
+          const mime = inlineObj.mimeType || inlineObj.mime_type || 'audio/L16;rate=24000';
+          if (mime.toLowerCase().includes('l16') || mime.toLowerCase().includes('pcm')) {
+            const rateMatch = mime.match(/rate=(\d+)/i);
+            const wav = wrapPcmAsWav(Buffer.from(inlineObj.data, 'base64'), rateMatch ? Number(rateMatch[1]) : 24000);
+            return res.json({ audioBase64: wav.toString('base64'), mimeType: 'audio/wav', engine: 'gemini-dialogue' });
+          }
+          return res.json({ audioBase64: inlineObj.data, mimeType: mime, engine: 'gemini-dialogue' });
+        }
+      }
+
+      // Default: Single speaker Gemini 3.8 Flash Lite TTS with fallback to public Gemini 2.5 Flash Preview TTS
+      const cleanText = text.trim();
+      if (!cleanText) {
+        return res.status(400).json({ error: 'Masukkan teks yang ingin diubah menjadi suara.' });
+      }
+
+      try {
+        const interaction = await client.interactions.create({
+          model: 'gemini-3.8-flash-lite-tts',
+          input: [
+            {
+              type: 'text',
+              text: cleanText,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  style: style.trim() || 'Natural, jelas, dan bersahabat',
+                },
+              ],
+            },
+          ],
           response_format: { type: 'audio' },
           generation_config: {
-            speech_config: {
-              speakers: Array.from(uniqueSpeakers.entries()).map(([speaker, spVoice]) => ({
-                speaker,
-                voice: spVoice,
-              })),
-            },
+            speech_config: [
+              {
+                language: language || 'id-ID',
+                voice: voice || 'Kore',
+              },
+            ],
           },
           store: false,
         });
 
         const audio = interaction.output_audio;
         if (!audio?.data) {
-          return res.status(502).json({ error: 'Gemini TTS tidak mengembalikan data audio.' });
+          throw new Error('Gemini TTS tidak mengembalikan data audio.');
+        }
+        const rawMime = audio.mime_type || 'audio/wav';
+        if (rawMime.toLowerCase().includes('l16') || rawMime.toLowerCase().includes('pcm')) {
+          const rateMatch = rawMime.match(/rate=(\d+)/i);
+          const wav = wrapPcmAsWav(Buffer.from(audio.data, 'base64'), rateMatch ? Number(rateMatch[1]) : 24000);
+          return res.json({ audioBase64: wav.toString('base64'), mimeType: 'audio/wav', engine: 'gemini-lite' });
         }
         return res.json({
           audioBase64: audio.data,
-          mimeType: audio.mime_type || 'audio/wav',
-          engine: 'gemini-dialogue',
+          mimeType: rawMime,
+          engine: 'gemini-lite',
         });
-      }
-
-      // Default: Single speaker Gemini 3.8 Flash Lite TTS
-      const cleanText = text.trim();
-      if (!cleanText) {
-        return res.status(400).json({ error: 'Masukkan teks yang ingin diubah menjadi suara.' });
-      }
-
-      const interaction = await client.interactions.create({
-        model: 'gemini-3.8-flash-lite-tts',
-        input: [
+      } catch (primaryErr) {
+        const promptText = style.trim() ? `Bacakan dengan gaya (${style.trim()}): ${cleanText}` : cleanText;
+        const fallbackRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${effectiveKey}`,
           {
-            type: 'text',
-            text: cleanText,
-            annotations: [
-              {
-                type: 'speech_metadata',
-                style: style.trim() || 'Natural, jelas, dan bersahabat',
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: promptText }] }],
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || 'Kore' } },
+                },
               },
-            ],
-          },
-        ],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [
-            {
-              language: language || 'id-ID',
-              voice: voice || 'Kore',
-            },
-          ],
-        },
-        store: false,
-      });
-
-      const audio = interaction.output_audio;
-      if (!audio?.data) {
-        return res.status(502).json({ error: 'Gemini TTS tidak mengembalikan data audio.' });
+            }),
+          }
+        );
+        if (!fallbackRes.ok) {
+          throw primaryErr;
+        }
+        const fData: any = await fallbackRes.json();
+        const inline = fData?.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData || p?.inline_data);
+        const inlineObj = inline?.inlineData || inline?.inline_data;
+        if (!inlineObj?.data) throw primaryErr;
+        const mime = inlineObj.mimeType || inlineObj.mime_type || 'audio/L16;rate=24000';
+        if (mime.toLowerCase().includes('l16') || mime.toLowerCase().includes('pcm')) {
+          const rateMatch = mime.match(/rate=(\d+)/i);
+          const wav = wrapPcmAsWav(Buffer.from(inlineObj.data, 'base64'), rateMatch ? Number(rateMatch[1]) : 24000);
+          return res.json({ audioBase64: wav.toString('base64'), mimeType: 'audio/wav', engine: 'gemini-lite' });
+        }
+        return res.json({ audioBase64: inlineObj.data, mimeType: mime, engine: 'gemini-lite' });
       }
-      return res.json({
-        audioBase64: audio.data,
-        mimeType: audio.mime_type || 'audio/wav',
-        engine: 'gemini-lite',
-      });
     } catch (err: any) {
       console.error('TTS API Error:', err);
       return res.status(500).json({
@@ -1186,7 +1442,7 @@ async function startServer() {
     }
   });
 
-  // Open-Source Text-to-Video endpoint via Hugging Face Inference Router
+  // Open-Source Text-to-Video endpoint via Hugging Face Inference Providers
   app.post('/api/generate-video', async (req, res) => {
     try {
       const {
@@ -1205,7 +1461,7 @@ async function startServer() {
       const hfToken = getHeaderString(req.headers['x-hf-token']);
       if (!hfToken) {
         return res.status(400).json({
-          error: 'Token Hugging Face belum diisi. Buka Pusat Kunci API lalu masukkan token gratis (hf_...) untuk menjalankan model video open-source seperti Wan, LTX-Video, atau CogVideoX.',
+          error: 'Token Hugging Face belum diisi. Buka Pusat Kunci API lalu masukkan token gratis (hf_...) untuk menjalankan model video open-source.',
         });
       }
 
@@ -1216,39 +1472,90 @@ async function startServer() {
         'tencent/HunyuanVideo',
       ]);
       const targetModel = allowedModels.has(model) ? model : 'Wan-AI/Wan2.2-TI2V-5B';
+      const routes = await resolveHfProviderRoutes(targetModel, hfToken);
+      const candidates: HfProviderRoute[] = [
+        ...routes,
+        { provider: 'fal-ai', providerId: targetModel },
+        { provider: 'hf-inference', providerId: targetModel },
+      ].filter((item, idx, arr) => arr.findIndex((x) => x.provider === item.provider) === idx);
 
-      const hfRes = await fetch(`https://router.huggingface.co/hf-inference/models/${targetModel}`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${hfToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          inputs: cleanPrompt,
-        }),
-      });
+      let lastStatus = 500;
+      let lastErr = 'Gagal menghubungi endpoint video open-source.';
 
-      if (!hfRes.ok) {
-        const errText = await hfRes.text();
-        if (hfRes.status === 503) {
-          return res.status(503).json({
-            error: `Model ${targetModel} sedang dimuat atau antre di Hugging Face. Coba ulangi sebentar lagi atau gunakan mode Animasi AI Instan.`,
-          });
+      for (const route of candidates) {
+        try {
+          if (route.provider === 'fal-ai') {
+            const r = await fetch(`https://router.huggingface.co/fal-ai/${route.providerId}`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${hfToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ prompt: cleanPrompt }),
+            });
+            if (r.ok) {
+              const ct = r.headers.get('content-type') || '';
+              if (ct.includes('application/json')) {
+                const data: any = await r.json();
+                const vidUrl = data?.video?.url || data?.url;
+                if (typeof vidUrl === 'string' && vidUrl.startsWith('http')) {
+                  const dl = await downloadBinaryUrl(vidUrl, 'video/mp4');
+                  return res.json({ videoBase64: dl.buffer.toString('base64'), mimeType: dl.mimeType, model: targetModel });
+                }
+              }
+            }
+            lastStatus = r.status;
+            lastErr = formatHfReadableError(await r.text(), r.status, targetModel);
+            if (r.status === 401 || r.status === 402 || r.status === 403) break;
+          } else if (route.provider === 'replicate') {
+            const r = await fetch(`https://router.huggingface.co/replicate/v1/models/${route.providerId}/predictions`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${hfToken}`,
+                'Content-Type': 'application/json',
+                Prefer: 'wait',
+              },
+              body: JSON.stringify({ input: { prompt: cleanPrompt } }),
+            });
+            if (r.ok) {
+              const data: any = await r.json();
+              const outUrl = Array.isArray(data?.output) ? data.output[0] : data?.output;
+              if (typeof outUrl === 'string' && outUrl.startsWith('http')) {
+                const dl = await downloadBinaryUrl(outUrl, 'video/mp4');
+                return res.json({ videoBase64: dl.buffer.toString('base64'), mimeType: dl.mimeType, model: targetModel });
+              }
+            }
+            lastStatus = r.status;
+            lastErr = formatHfReadableError(await r.text(), r.status, targetModel);
+            if (r.status === 401 || r.status === 402 || r.status === 403) break;
+          } else {
+            const r = await fetch(`https://router.huggingface.co/hf-inference/models/${route.providerId}`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${hfToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ inputs: cleanPrompt }),
+            });
+            if (r.ok) {
+              const contentType = r.headers.get('content-type') || 'video/mp4';
+              const buf = Buffer.from(await r.arrayBuffer());
+              return res.json({
+                videoBase64: buf.toString('base64'),
+                mimeType: contentType.startsWith('video/') ? contentType : 'video/mp4',
+                model: targetModel,
+              });
+            }
+            lastStatus = r.status;
+            lastErr = formatHfReadableError(await r.text(), r.status, targetModel);
+            if (r.status === 401 || r.status === 402 || r.status === 403) break;
+          }
+        } catch (err: any) {
+          lastErr = err?.message || lastErr;
         }
-        return res.status(hfRes.status).json({
-          error: extractReadableError(errText, hfRes.status),
-        });
       }
 
-      const contentType = hfRes.headers.get('content-type') || 'video/mp4';
-      const arrayBuf = await hfRes.arrayBuffer();
-      const videoBase64 = Buffer.from(arrayBuf).toString('base64');
-
-      return res.json({
-        videoBase64,
-        mimeType: contentType.startsWith('video/') ? contentType : 'video/mp4',
-        model: targetModel,
-      });
+      return res.status(lastStatus >= 400 ? lastStatus : 502).json({ error: lastErr });
     } catch (err: any) {
       console.error('Video API Error:', err);
       return res.status(500).json({
@@ -1257,7 +1564,7 @@ async function startServer() {
     }
   });
 
-  // Open-Source Text-to-Image endpoint via Hugging Face Inference Router
+  // Text-to-Image endpoint (Gemini 3.1/2.5 Image + Open-Source Hugging Face Inference Providers)
   app.post('/api/generate-image', async (req, res) => {
     try {
       const {
@@ -1265,11 +1572,13 @@ async function startServer() {
         prompt,
         width = 1024,
         height = 1024,
+        aspectRatio,
       } = req.body as {
         model?: string;
         prompt?: string;
         width?: number;
         height?: number;
+        aspectRatio?: string;
       };
 
       const cleanPrompt = (prompt || '').trim();
@@ -1277,10 +1586,87 @@ async function startServer() {
         return res.status(400).json({ error: 'Masukkan deskripsi gambar terlebih dahulu.' });
       }
 
+      const clampedW = Math.min(1280, Math.max(512, Math.round(Number(width) || 1024)));
+      const clampedH = Math.min(1280, Math.max(512, Math.round(Number(height) || 1024)));
+      const derivedAspect =
+        aspectRatio ||
+        (clampedW > clampedH ? (Math.abs(clampedW / clampedH - 4 / 3) < 0.15 ? '4:3' : '16:9') : clampedH > clampedW ? '9:16' : '1:1');
+
+      const userGeminiKey = getHeaderString(req.headers['x-gemini-key']);
       const hfToken = getHeaderString(req.headers['x-hf-token']);
+
+      // Gemini native image generation
+      if (model === 'gemini-image' || model === 'gemini-3.1-flash-lite-image' || model === 'gemini-2.5-flash-image') {
+        const effectiveGeminiKey = userGeminiKey || (process.env.GEMINI_API_KEY || '').trim();
+        if (!effectiveGeminiKey) {
+          return res.status(400).json({
+            error: 'Kunci API Gemini belum tersedia. Masukkan kunci Gemini gratis di Pusat Kunci API atau pilih model Hugging Face.',
+          });
+        }
+        try {
+          const client = new GoogleGenAI({
+            apiKey: effectiveGeminiKey,
+            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+          });
+          const interaction = await client.interactions.create({
+            model: 'gemini-3.1-flash-lite-image',
+            input: cleanPrompt,
+            response_format: {
+              type: 'image',
+              aspect_ratio: derivedAspect as any,
+            },
+            store: false,
+          });
+          const img = interaction.output_image;
+          if (!img?.data) {
+            throw new Error('Gemini tidak mengembalikan data gambar.');
+          }
+          return res.json({
+            imageBase64: img.data,
+            mimeType: img.mime_type || 'image/png',
+            model: 'gemini-3.1-flash-lite-image',
+          });
+        } catch (geminiErr) {
+          // Fallback to public Gemini 2.5 Flash Image REST API for user AIza keys
+          const gRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=${effectiveGeminiKey}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: cleanPrompt }] }],
+                generationConfig: {
+                  responseModalities: ['TEXT', 'IMAGE'],
+                  imageConfig: { aspectRatio: derivedAspect },
+                },
+              }),
+            }
+          );
+          if (!gRes.ok) {
+            const errTxt = await gRes.text();
+            return res.status(gRes.status).json({
+              error: extractReadableError(errTxt, gRes.status),
+            });
+          }
+          const gData: any = await gRes.json();
+          const parts = gData?.candidates?.[0]?.content?.parts || [];
+          const imgPart = parts.find((p: any) => (p?.inlineData?.data || p?.inline_data?.data));
+          const inlineObj = imgPart?.inlineData || imgPart?.inline_data;
+          if (!inlineObj?.data) {
+            throw geminiErr;
+          }
+          return res.json({
+            imageBase64: inlineObj.data,
+            mimeType: inlineObj.mimeType || inlineObj.mime_type || 'image/png',
+            model: 'gemini-2.5-flash-image',
+          });
+        }
+      }
+
+      // Open-Source Hugging Face Inference Providers
       if (!hfToken) {
         return res.status(400).json({
-          error: 'Token Hugging Face belum diisi. Buka Pusat Kunci API dan masukkan token gratis (hf_...) untuk membuat gambar open-source.',
+          error: 'Token Hugging Face belum diisi. Buka Pusat Kunci API untuk mengisi token gratis (hf_...) atau pilih mode Gemini Image.',
         });
       }
 
@@ -1291,49 +1677,166 @@ async function startServer() {
       ]);
       const targetModel = allowedModels.has(model) ? model : 'black-forest-labs/FLUX.1-schnell';
 
-      const clampedW = Math.min(1280, Math.max(512, Math.round(Number(width) || 1024)));
-      const clampedH = Math.min(1280, Math.max(512, Math.round(Number(height) || 1024)));
+      const defaultRouteByModel: Record<string, HfProviderRoute[]> = {
+        'black-forest-labs/FLUX.1-schnell': [
+          { provider: 'fal-ai', providerId: 'fal-ai/flux/schnell' },
+          { provider: 'replicate', providerId: 'black-forest-labs/flux-schnell' },
+        ],
+        'stabilityai/stable-diffusion-xl-base-1.0': [
+          { provider: 'fal-ai', providerId: 'fal-ai/fast-sdxl' },
+        ],
+        'black-forest-labs/FLUX.1-dev': [
+          { provider: 'fal-ai', providerId: 'fal-ai/flux/dev' },
+          { provider: 'replicate', providerId: 'black-forest-labs/flux-dev' },
+        ],
+      };
 
-      const hfRes = await fetch(`https://router.huggingface.co/hf-inference/models/${targetModel}`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${hfToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          inputs: cleanPrompt,
-          parameters: {
-            width: clampedW,
-            height: clampedH,
-          },
-        }),
-      });
+      const discovered = await resolveHfProviderRoutes(targetModel, hfToken);
+      const candidates: HfProviderRoute[] = [
+        ...discovered,
+        ...(defaultRouteByModel[targetModel] || []),
+      ].filter((item, idx, arr) => arr.findIndex((x) => x.provider === item.provider) === idx);
 
-      if (!hfRes.ok) {
-        const errText = await hfRes.text();
-        if (hfRes.status === 503) {
-          return res.status(503).json({
-            error: `Model ${targetModel} sedang dimuat di server Hugging Face. Coba ulangi beberapa detik lagi.`,
-          });
+      let lastStatus = 502;
+      let lastErr = `Gagal menghasilkan gambar dari ${targetModel}.`;
+
+      for (const route of candidates) {
+        try {
+          if (route.provider === 'fal-ai') {
+            const falRes = await fetch(`https://router.huggingface.co/fal-ai/${route.providerId}`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${hfToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                prompt: cleanPrompt,
+                image_size: { width: clampedW, height: clampedH },
+              }),
+            });
+            if (falRes.ok) {
+              const ct = falRes.headers.get('content-type') || '';
+              if (ct.includes('application/json')) {
+                const data: any = await falRes.json();
+                const firstImg = Array.isArray(data?.images) ? data.images[0] : data?.image;
+                const imgUrl = firstImg?.url || data?.url;
+                if (typeof imgUrl === 'string' && imgUrl.startsWith('http')) {
+                  const dl = await downloadBinaryUrl(imgUrl, firstImg?.content_type || 'image/jpeg');
+                  return res.json({
+                    imageBase64: dl.buffer.toString('base64'),
+                    mimeType: dl.mimeType,
+                    model: targetModel,
+                  });
+                }
+              } else {
+                const buf = Buffer.from(await falRes.arrayBuffer());
+                if (buf.length > 0) {
+                  return res.json({
+                    imageBase64: buf.toString('base64'),
+                    mimeType: ct.startsWith('image/') ? ct : 'image/png',
+                    model: targetModel,
+                  });
+                }
+              }
+            } else {
+              lastStatus = falRes.status;
+              lastErr = formatHfReadableError(await falRes.text(), falRes.status, targetModel);
+              if (falRes.status === 401 || falRes.status === 402 || falRes.status === 403) break;
+            }
+          } else if (route.provider === 'replicate') {
+            const repRes = await fetch(`https://router.huggingface.co/replicate/v1/models/${route.providerId}/predictions`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${hfToken}`,
+                'Content-Type': 'application/json',
+                Prefer: 'wait',
+              },
+              body: JSON.stringify({
+                input: {
+                  prompt: cleanPrompt,
+                  aspect_ratio: derivedAspect,
+                },
+              }),
+            });
+            if (repRes.ok) {
+              const data: any = await repRes.json();
+              const outUrl = Array.isArray(data?.output) ? data.output[0] : data?.output;
+              if (typeof outUrl === 'string' && outUrl.startsWith('http')) {
+                const dl = await downloadBinaryUrl(outUrl, 'image/webp');
+                return res.json({
+                  imageBase64: dl.buffer.toString('base64'),
+                  mimeType: dl.mimeType,
+                  model: targetModel,
+                });
+              }
+            } else {
+              lastStatus = repRes.status;
+              lastErr = formatHfReadableError(await repRes.text(), repRes.status, targetModel);
+              if (repRes.status === 401 || repRes.status === 402 || repRes.status === 403) break;
+            }
+          } else if (route.provider === 'wavespeed') {
+            const wsRes = await fetch(`https://router.huggingface.co/wavespeed/api/v3/${route.providerId}`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${hfToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                prompt: cleanPrompt,
+                size: `${clampedW}*${clampedH}`,
+                enable_sync_mode: true,
+              }),
+            });
+            if (wsRes.ok) {
+              const data: any = await wsRes.json();
+              const outUrl = data?.data?.outputs?.[0] || data?.outputs?.[0];
+              if (typeof outUrl === 'string' && outUrl.startsWith('http')) {
+                const dl = await downloadBinaryUrl(outUrl, 'image/jpeg');
+                return res.json({
+                  imageBase64: dl.buffer.toString('base64'),
+                  mimeType: dl.mimeType,
+                  model: targetModel,
+                });
+              }
+            } else {
+              lastStatus = wsRes.status;
+              lastErr = formatHfReadableError(await wsRes.text(), wsRes.status, targetModel);
+              if (wsRes.status === 401 || wsRes.status === 402 || wsRes.status === 403) break;
+            }
+          } else if (route.provider === 'hf-inference') {
+            const hfRes = await fetch(`https://router.huggingface.co/hf-inference/models/${route.providerId}`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${hfToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                inputs: cleanPrompt,
+                parameters: { width: clampedW, height: clampedH },
+              }),
+            });
+            if (hfRes.ok) {
+              const contentType = hfRes.headers.get('content-type') || 'image/png';
+              const buf = Buffer.from(await hfRes.arrayBuffer());
+              return res.json({
+                imageBase64: buf.toString('base64'),
+                mimeType: contentType.startsWith('image/') ? contentType : 'image/png',
+                model: targetModel,
+              });
+            }
+            lastStatus = hfRes.status;
+            lastErr = formatHfReadableError(await hfRes.text(), hfRes.status, targetModel);
+          }
+        } catch (err: any) {
+          lastErr = err?.message || lastErr;
         }
-        return res.status(hfRes.status).json({
-          error: extractReadableError(errText, hfRes.status),
-        });
       }
 
-      const contentType = hfRes.headers.get('content-type') || 'image/png';
-      const arrayBuf = await hfRes.arrayBuffer();
-      const imageBase64 = Buffer.from(arrayBuf).toString('base64');
-
-      return res.json({
-        imageBase64,
-        mimeType: contentType.startsWith('image/') ? contentType : 'image/png',
-        model: targetModel,
-      });
+      return res.status(lastStatus >= 400 ? lastStatus : 502).json({ error: lastErr });
     } catch (err: any) {
       console.error('Image API Error:', err);
       return res.status(500).json({
-        error: err?.message || 'Gagal menghasilkan gambar dari model open-source.',
+        error: err?.message || 'Gagal menghasilkan gambar.',
       });
     }
   });

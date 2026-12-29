@@ -2,8 +2,11 @@ package com.kumpulanai.app.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -95,9 +98,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var refreshingModelProvider by mutableStateOf<String?>(null)
         private set
 
+    var nativeTtsReady by mutableStateOf(false)
+        private set
+    var nativeTtsNote by mutableStateOf("")
+        private set
+    var isSpeakingNative by mutableStateOf(false)
+        private set
+
     private val activeCalls = mutableListOf<Call>()
     private var nativeTts: TextToSpeech? = null
-    private var nativeTtsReady = false
+    private var pendingNativeSpeak: Triple<String, Float, Float>? = null
 
     init {
         val loaded = storage.loadSessions()
@@ -109,20 +119,88 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             sessions.add(fresh)
             currentSessionId = fresh.id
         }
+        autoSelectReadyProviderIfIdle()
         checkServer()
         initNativeTts(application)
     }
 
+    private fun autoSelectReadyProviderIfIdle() {
+        val cur = currentSession()
+        if (isProviderReady(cur.providerId)) return
+        val firstReady = AiCatalog.providers.firstOrNull { isProviderReady(it.id) } ?: return
+        val modelId = modelsForProvider(firstReady).firstOrNull()?.id ?: firstReady.models.firstOrNull()?.id ?: cur.modelId
+        updateCurrentSession {
+            it.copy(providerId = firstReady.id, modelId = modelId)
+        }
+    }
+
+    fun isNetworkAvailable(): Boolean {
+        val app = getApplication<Application>()
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
     private fun initNativeTts(context: Context) {
-        nativeTts = TextToSpeech(context) { status ->
+        runCatching { nativeTts?.shutdown() }
+        nativeTts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                val res = nativeTts?.setLanguage(Locale("id", "ID"))
-                nativeTtsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+                val candidates = listOf(
+                    Locale("id", "ID"),
+                    Locale("in", "ID"),
+                    Locale.getDefault(),
+                    Locale.US
+                )
+                var chosenNote = ""
+                var ready = false
+                for (loc in candidates) {
+                    val res = nativeTts?.setLanguage(loc) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                    if (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED) {
+                        ready = true
+                        chosenNote = if (loc.language == "id" || loc.language == "in") "" else "Suara lokal memakai bahasa ${loc.displayLanguage}"
+                        break
+                    }
+                }
+                if (!ready) {
+                    // Engine exists even if strict locale lookup returned missing; still allow speak attempt
+                    ready = true
+                    chosenNote = "Paket bahasa Indonesia belum terpasang, menggunakan suara standar HP."
+                }
+                nativeTtsReady = ready
+                nativeTtsNote = chosenNote
+                nativeTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        viewModelScope.launch { isSpeakingNative = true }
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        viewModelScope.launch { isSpeakingNative = false }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        viewModelScope.launch { isSpeakingNative = false }
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        viewModelScope.launch { isSpeakingNative = false }
+                    }
+                })
+                pendingNativeSpeak?.let { (txt, r, p) ->
+                    pendingNativeSpeak = null
+                    viewModelScope.launch { speakNative(txt, r, p) }
+                }
+            } else {
+                nativeTtsReady = false
+                nativeTtsNote = "Mesin Text-to-Speech Android belum aktif di perangkat ini."
+                pendingNativeSpeak = null
             }
         }
     }
 
     override fun onCleared() {
+        isSpeakingNative = false
         nativeTts?.stop()
         nativeTts?.shutdown()
         super.onCleared()
@@ -187,10 +265,88 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateApiKey(providerId: String, value: String) {
+        val cleaned = value.trim().trim('"', '\'')
         val next = apiKeys.toMutableMap()
-        if (value.isBlank()) next.remove(providerId) else next[providerId] = value.trim()
+        if (cleaned.isBlank()) next.remove(providerId) else next[providerId] = cleaned
         apiKeys = next
         storage.saveApiKeys(next)
+    }
+
+    fun clearMissingKeyErrors(providerId: String? = null) {
+        val cur = currentSession()
+        val updatedMessages = cur.messages.filterNot { msg ->
+            if (!msg.isError && !msg.content.startsWith("**Gagal memproses permintaan:**")) return@filterNot false
+            val targetProv = msg.providerId ?: cur.providerId
+            val isKeyRelated = msg.content.contains("kunci api", ignoreCase = true) ||
+                msg.content.contains("belum diisi", ignoreCase = true) ||
+                msg.content.contains("401") ||
+                msg.content.contains("403") ||
+                msg.content.contains("token", ignoreCase = true) ||
+                !isProviderReady(targetProv)
+            isKeyRelated && (providerId == null || targetProv == providerId || isProviderReady(targetProv))
+        }
+        if (updatedMessages.size != cur.messages.size) {
+            updateCurrentSession { it.copy(messages = updatedMessages) }
+        }
+        if (providerId == null || providerId == "gemini" || providerId == "huggingface") {
+            imageError = null
+            ttsError = null
+            if (providerId == "gemini" || providerId == null) animError = null
+        }
+    }
+
+    fun activateVerifiedProvider(
+        providerId: String,
+        discoveredModels: List<AiModelOption> = emptyList(),
+        closeModal: Boolean = true
+    ) {
+        if (discoveredModels.isNotEmpty()) {
+            setDiscoveredModels(providerId, discoveredModels)
+        }
+        val chatProvId = if (providerId == "huggingface") "hf-chat" else providerId
+        val prov = AiCatalog.findProvider(chatProvId)
+        val cur = currentSession()
+        val currentProvReady = if (cur.parallelMode) {
+            cur.selectedTargets.all { isProviderReady(it.providerId) }
+        } else {
+            isProviderReady(cur.providerId)
+        }
+
+        val shouldSwitchChat = !currentProvReady || cur.providerId == chatProvId
+        if (shouldSwitchChat && providerId != "huggingface") {
+            val bestModel = when {
+                chatProvId == "custom" && customModel.isNotBlank() -> customModel
+                discoveredModels.isNotEmpty() -> discoveredModels.first().id
+                else -> modelsForProvider(prov).firstOrNull()?.id ?: prov.models.firstOrNull()?.id ?: cur.modelId
+            }
+            updateCurrentSession {
+                it.copy(
+                    providerId = chatProvId,
+                    modelId = bestModel,
+                    parallelMode = false
+                )
+            }
+        } else if (providerId == "huggingface" && !currentProvReady) {
+            val hfBest = modelsForProvider(prov).firstOrNull()?.id ?: prov.models.firstOrNull()?.id ?: cur.modelId
+            updateCurrentSession {
+                it.copy(providerId = "hf-chat", modelId = hfBest, parallelMode = false)
+            }
+        }
+
+        clearMissingKeyErrors()
+        if (closeModal) {
+            showApiKeysModal = false
+        }
+        val displayName = if (providerId == "huggingface") "Hugging Face" else prov.shortName
+        showToast("$displayName terhubung & siap digunakan!")
+    }
+
+    fun dismissMessage(messageId: String) {
+        val cur = currentSession()
+        val next = cur.messages.filterNot { it.id == messageId }
+        if (next.size != cur.messages.size) {
+            updateCurrentSession { it.copy(messages = next) }
+        }
     }
 
     fun updateCustomConfig(endpoint: String, model: String) {
@@ -363,6 +519,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val rawText = (overrideText ?: inputMessage).trim()
         val atts = if (overrideText == null) pendingAttachments.toList() else emptyList()
         if (rawText.isEmpty() && atts.isEmpty()) return
+
+        if (!isNetworkAvailable()) {
+            showToast("Tidak ada koneksi internet. Periksa Wi-Fi atau data seluler Anda.")
+            return
+        }
 
         val session = currentSession()
         val userMsg = ChatMessage(
@@ -571,21 +732,49 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun speakNative(text: String) {
+    fun speakNative(text: String, rate: Float = 1.0f, pitch: Float = 1.0f) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
         if (!nativeTtsReady) {
-            showToast("Suara Bahasa Indonesia lokal belum siap di perangkat ini.")
+            pendingNativeSpeak = Triple(clean, rate, pitch)
+            initNativeTts(getApplication())
+            showToast("Menyiapkan mesin suara perangkat...")
             return
         }
+        ttsError = null
         nativeTts?.stop()
-        nativeTts?.speak(text.take(2500), TextToSpeech.QUEUE_FLUSH, null, "kumpulan_tts_${System.currentTimeMillis()}")
+        nativeTts?.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
+        nativeTts?.setPitch(pitch.coerceIn(0.5f, 2.0f))
+        val res = nativeTts?.speak(clean.take(2500), TextToSpeech.QUEUE_FLUSH, null, "kumpulan_tts_${System.currentTimeMillis()}")
+        if (res == TextToSpeech.ERROR) {
+            isSpeakingNative = false
+            ttsError = "Mesin Text-to-Speech HP tidak merespons. Pastikan Google Speech Services aktif di Setelan HP, atau gunakan Gemini TTS."
+        }
     }
 
     fun stopNativeSpeech() {
+        isSpeakingNative = false
         nativeTts?.stop()
     }
 
-    fun generateImage(prompt: String, model: String, width: Int, height: Int) {
+    fun clearImageError() {
+        imageError = null
+    }
+
+    fun clearTtsError() {
+        ttsError = null
+    }
+
+    fun clearAnimError() {
+        animError = null
+    }
+
+    fun generateImage(prompt: String, model: String, width: Int, height: Int, engine: String = "auto") {
         if (prompt.isBlank() || isGeneratingImage) return
+        if (!isNetworkAvailable()) {
+            imageError = "Tidak ada koneksi internet. Aktifkan Wi-Fi atau data seluler untuk membuat gambar."
+            return
+        }
         isGeneratingImage = true
         imageError = null
         viewModelScope.launch {
@@ -593,6 +782,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val img = apiClient.generateImage(
                     serverBaseUrl = serverBaseUrl,
                     hfToken = apiKeys["huggingface"].orEmpty(),
+                    geminiKey = apiKeys["gemini"].orEmpty(),
+                    engine = engine,
                     model = model,
                     prompt = prompt.trim(),
                     width = width,
@@ -624,6 +815,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun generateTtsAudio(engine: String, text: String, voice: String, style: String) {
         if (text.isBlank() || isGeneratingTts) return
+        if (!isNetworkAvailable()) {
+            ttsError = "Tidak ada koneksi internet. Gunakan 'Suara HP' untuk suara offline atau aktifkan internet."
+            return
+        }
         isGeneratingTts = true
         ttsError = null
         viewModelScope.launch {
@@ -649,6 +844,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun generateAnimation(prompt: String, style: String, durationSec: Int) {
         if (prompt.isBlank() || isGeneratingAnim) return
+        if (!isNetworkAvailable()) {
+            animError = "Tidak ada koneksi internet. Aktifkan Wi-Fi atau data seluler untuk membuat animasi."
+            return
+        }
         isGeneratingAnim = true
         animError = null
         viewModelScope.launch {

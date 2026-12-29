@@ -104,6 +104,13 @@ fun ModelPickerDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     onValueChange = { query = it },
                     placeholder = { Text("Cari AI atau model...") },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                    trailingIcon = if (query.isNotBlank()) {
+                        {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Rounded.Close, "Bersihkan", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp)
@@ -290,8 +297,12 @@ fun ModelPickerDialog(vm: AppViewModel, onDismiss: () -> Unit) {
 fun ApiKeysDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     var search by remember { mutableStateOf("") }
     var testStatus by remember { mutableStateOf<Map<String, Pair<Boolean, String>>>(emptyMap()) }
+    var testingId by remember { mutableStateOf<String?>(null) }
     var showKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var editingProviders by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expandedGuides by remember { mutableStateOf(setOf("gemini", "groq", "huggingface")) }
+    var showBeginnerGuide by remember { mutableStateOf(vm.readyProviderCount() == 0) }
+    var showServerSection by remember { mutableStateOf(false) }
     var selectedCategory by remember { mutableStateOf("recommended") } // "recommended" | "free" | "all"
     var serverInput by remember { mutableStateOf(vm.serverBaseUrl) }
     var serverStatus by remember { mutableStateOf<String?>(null) }
@@ -300,6 +311,46 @@ fun ApiKeysDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+
+    fun maskKey(k: String): String {
+        val t = k.trim()
+        if (t.isBlank()) return "Aktif via Server"
+        return if (t.length <= 8) "•••••" else "${t.take(4)}•••••${t.takeLast(4)}"
+    }
+
+    fun verifyAndActivate(
+        provId: String,
+        rawKey: String,
+        ep: String = endpointInput,
+        mod: String = modelInput,
+        autoCloseOnSuccess: Boolean = true
+    ) {
+        val cleaned = rawKey.trim().trim('"', '\'')
+        if (provId != "custom" && cleaned.isNotBlank()) {
+            vm.updateApiKey(provId, cleaned)
+        }
+        val modelToTest = when (provId) {
+            "custom" -> mod
+            "huggingface" -> ""
+            else -> AiCatalog.findProvider(provId).models.firstOrNull()?.id.orEmpty()
+        }
+        scope.launch {
+            testingId = provId
+            testStatus = testStatus + (provId to (true to "Memverifikasi kunci..."))
+            val r = vm.apiClient.testApiKey(vm.serverBaseUrl, provId, cleaned, ep, modelToTest)
+            testingId = null
+            testStatus = testStatus + (provId to (r.ok to r.message))
+            if (r.ok) {
+                editingProviders = editingProviders - provId
+                expandedGuides = expandedGuides - provId
+                vm.activateVerifiedProvider(
+                    providerId = provId,
+                    discoveredModels = r.discoveredModels,
+                    closeModal = autoCloseOnSuccess
+                )
+            }
+        }
+    }
 
     val recommendedIds = setOf("gemini", "groq", "openrouter", "github", "hf-chat", "custom")
     val list = AiCatalog.providers.filter { p ->
@@ -312,7 +363,9 @@ fun ApiKeysDialog(vm: AppViewModel, onDismiss: () -> Unit) {
             "free" -> p.isFreeTier
             else -> true
         }
-    }
+    }.sortedByDescending { vm.isProviderReady(it.id) }
+
+    val readyCount = vm.readyProviderCount()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -330,49 +383,61 @@ fun ApiKeysDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("Pusat Kunci API", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                         Text(
-                            "${vm.readyProviderCount()} dari ${AiCatalog.providers.size} AI siap dipakai",
+                            if (readyCount > 0) "$readyCount AI aktif · siap digunakan"
+                            else "Pasang 1 kunci gratis untuk mulai",
                             fontSize = 11.sp,
-                            color = KumpulanColors.SkyLight
+                            color = if (readyCount > 0) KumpulanColors.Emerald else KumpulanColors.SkyLight
                         )
                     }
-                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Tutup") }
-                }
-
-                // Clear beginner explanation card
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = KumpulanColors.Sky.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, KumpulanColors.Sky.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text("Apa itu Kunci API? (Gratis & Aman)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = KumpulanColors.SkyLight)
-                        Text(
-                            "Kunci API adalah kode akses gratis dari Google/Groq agar HP Anda terhubung langsung ke server AI. Tidak butuh kartu kredit dan hanya tersimpan di HP Anda.",
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            "Cepat mulai: pilih Google Gemini atau Groq → ketuk 'Ambil Key' → salin → ketuk Tempel.",
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { showBeginnerGuide = !showBeginnerGuide }) {
+                            Icon(
+                                Icons.Rounded.HelpOutline,
+                                "Panduan Kunci API",
+                                tint = if (showBeginnerGuide) KumpulanColors.SkyLight else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Tutup") }
                     }
                 }
 
-                // Quick Pick Tabs & Easiest Free Jump Chips
+                // Clear beginner explanation card (auto-hidden once user has active keys)
+                if (showBeginnerGuide) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = KumpulanColors.Sky.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, KumpulanColors.Sky.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text("Apa itu Kunci API? (Gratis & Aman)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = KumpulanColors.SkyLight)
+                            Text(
+                                "Kunci API adalah kode akses gratis dari Google/Groq agar HP Anda terhubung langsung ke server AI. Hanya tersimpan di HP Anda dan otomatis tertutup setelah aktif.",
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "Cara cepat: ketuk 'Ambil Key' → salin → ketuk ikon Tempel (otomatis terverifikasi & kembali ke chat).",
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                // Quick Pick Tabs
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     item {
                         FilterChip(
                             selected = selectedCategory == "recommended" && search.isBlank(),
                             onClick = { selectedCategory = "recommended"; search = "" },
-                            label = { Text("Rekomendasi Pemula", fontSize = 11.sp, maxLines = 1) }
+                            label = { Text("Rekomendasi", fontSize = 11.sp, maxLines = 1) }
                         )
                     }
                     item {
@@ -396,6 +461,13 @@ fun ApiKeysDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     onValueChange = { search = it },
                     placeholder = { Text("Cari penyedia (mis. Gemini, Groq, OpenRouter)...") },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                    trailingIcon = if (search.isNotBlank()) {
+                        {
+                            IconButton(onClick = { search = "" }) {
+                                Icon(Icons.Rounded.Close, "Bersihkan", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp)
@@ -406,10 +478,17 @@ fun ApiKeysDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                         val keyVal = vm.apiKeys[prov.id].orEmpty()
                         val visible = prov.id in showKeys
                         val ready = vm.isProviderReady(prov.id)
+                        val isEditing = prov.id in editingProviders || !ready
                         val guideOpen = prov.id in expandedGuides
+                        val isTesting = testingId == prov.id
+
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            color = if (ready && !isEditing) {
+                                KumpulanColors.Emerald.copy(alpha = 0.08f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
                             border = BorderStroke(
                                 1.dp,
                                 if (ready) KumpulanColors.Emerald.copy(alpha = 0.45f)
@@ -417,180 +496,257 @@ fun ApiKeysDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(prov.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                        Text(
-                                            when {
-                                                ready -> "Aktif · Siap dipakai langsung dari HP"
-                                                prov.tierNote.isNotBlank() -> prov.tierNote
-                                                prov.isFreeTier -> "Kuota Gratis Tersedia"
-                                                else -> "Perlu Kunci API Penyedia"
-                                            },
-                                            fontSize = 11.sp,
-                                            color = if (ready) KumpulanColors.Emerald else KumpulanColors.SkyLight
-                                        )
-                                    }
-                                    if (prov.keyHelpUrl.isNotBlank()) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                runCatching {
-                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(prov.keyHelpUrl)))
-                                                }
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.height(32.dp)
-                                        ) {
-                                            Text("Ambil Key", fontSize = 11.sp, color = KumpulanColors.SkyLight, fontWeight = FontWeight.SemiBold)
-                                            Spacer(Modifier.width(4.dp))
-                                            Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(13.dp), tint = KumpulanColors.SkyLight)
-                                        }
-                                    }
-                                }
-
-                                Text(
-                                    prov.description,
-                                    fontSize = 11.sp,
-                                    lineHeight = 16.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-
-                                // Step-by-step instructions
-                                if (prov.keySteps.isNotEmpty()) {
-                                    TextButton(
-                                        onClick = {
-                                            expandedGuides = if (guideOpen) expandedGuides - prov.id else expandedGuides + prov.id
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(28.dp)
+                            if (ready && !isEditing) {
+                                // Compact connected state: hides raw key input & guides once key is verified/active
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            if (guideOpen) "Sembunyikan cara dapat kunci" else "Lihat 3 langkah cara dapat kunci",
-                                            fontSize = 11.sp,
-                                            color = KumpulanColors.SkyLight,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Icon(
-                                            if (guideOpen) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                                            null,
-                                            modifier = Modifier.size(15.dp),
-                                            tint = KumpulanColors.SkyLight
-                                        )
-                                    }
-                                    if (guideOpen) {
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                prov.keySteps.forEachIndexed { idx, stepText ->
-                                                    Text(
-                                                        "${idx + 1}. $stepText",
-                                                        fontSize = 11.sp,
-                                                        lineHeight = 16.sp,
-                                                        color = MaterialTheme.colorScheme.onSurface
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if (prov.id == "custom") {
-                                    OutlinedTextField(
-                                        value = endpointInput,
-                                        onValueChange = {
-                                            endpointInput = it
-                                            vm.updateCustomConfig(endpointInput, modelInput)
-                                        },
-                                        label = { Text("Endpoint URL") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = modelInput,
-                                        onValueChange = {
-                                            modelInput = it
-                                            vm.updateCustomConfig(endpointInput, modelInput)
-                                        },
-                                        label = { Text("Nama Model") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        items(AiCatalog.customPresets) { p ->
-                                            AssistChip(
-                                                onClick = {
-                                                    endpointInput = p.endpoint
-                                                    modelInput = p.model
-                                                    vm.updateCustomConfig(endpointInput, modelInput)
-                                                },
-                                                label = { Text(p.name, fontSize = 11.sp) }
-                                            )
-                                        }
-                                    }
-                                }
-                                OutlinedTextField(
-                                    value = keyVal,
-                                    onValueChange = { vm.updateApiKey(prov.id, it) },
-                                    singleLine = true,
-                                    placeholder = { Text("Tempel kunci API ${prov.shortName} di sini...") },
-                                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                                    trailingIcon = {
-                                        Row {
-                                            IconButton(onClick = {
-                                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
-                                                if (pasted.isNotBlank()) {
-                                                    vm.updateApiKey(prov.id, pasted)
-                                                    vm.showToast("Kunci ${prov.shortName} ditempel!")
-                                                } else {
-                                                    vm.showToast("Clipboard kosong. Salin kunci terlebih dahulu.")
-                                                }
-                                            }) {
-                                                Icon(Icons.Rounded.ContentPaste, "Tempel")
-                                            }
-                                            IconButton(onClick = {
-                                                showKeys = if (visible) showKeys - prov.id else showKeys + prov.id
-                                            }) {
-                                                Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null)
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = {
-                                        scope.launch {
-                                            testStatus = testStatus + (prov.id to (true to "Menguji koneksi..."))
-                                            val r = vm.apiClient.testApiKey(
-                                                vm.serverBaseUrl,
-                                                prov.id,
-                                                keyVal,
-                                                endpointInput,
-                                                if (prov.id == "custom") modelInput else prov.models.first().id
-                                            )
-                                            if (r.ok && r.discoveredModels.isNotEmpty()) {
-                                                vm.setDiscoveredModels(prov.id, r.discoveredModels)
-                                            }
-                                            testStatus = testStatus + (prov.id to (r.ok to r.message))
-                                        }
-                                    }) { Text("Tes Koneksi", fontSize = 12.sp) }
-                                    testStatus[prov.id]?.let { (ok, msg) ->
-                                        Text(
-                                            msg,
-                                            fontSize = 11.sp,
-                                            color = if (ok) KumpulanColors.Emerald else KumpulanColors.Rose,
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = KumpulanColors.Emerald,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column {
+                                                Text(prov.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                                Text(
+                                                    "Terhubung · ${maskKey(keyVal)}",
+                                                    fontSize = 11.sp,
+                                                    color = KumpulanColors.Emerald
+                                                )
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            TextButton(
+                                                onClick = {
+                                                    vm.activateVerifiedProvider(prov.id, closeModal = true)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Text("Pakai", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = KumpulanColors.SkyLight)
+                                            }
+                                            IconButton(
+                                                onClick = { editingProviders = editingProviders + prov.id },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Edit, "Ubah Kunci", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            if (keyVal.isNotBlank()) {
+                                                IconButton(
+                                                    onClick = {
+                                                        vm.updateApiKey(prov.id, "")
+                                                        testStatus = testStatus - prov.id
+                                                        vm.showToast("Kunci ${prov.shortName} dihapus.")
+                                                    },
+                                                    modifier = Modifier.size(32.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.DeleteOutline, "Hapus Kunci", modifier = Modifier.size(16.dp), tint = KumpulanColors.Rose)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(prov.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                            Text(
+                                                when {
+                                                    ready -> "Aktif · Siap dipakai langsung dari HP"
+                                                    prov.tierNote.isNotBlank() -> prov.tierNote
+                                                    prov.isFreeTier -> "Kuota Gratis Tersedia"
+                                                    else -> "Perlu Kunci API Penyedia"
+                                                },
+                                                fontSize = 11.sp,
+                                                color = if (ready) KumpulanColors.Emerald else KumpulanColors.SkyLight
+                                            )
+                                        }
+                                        if (ready) {
+                                            TextButton(
+                                                onClick = { editingProviders = editingProviders - prov.id },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Text("Sembunyikan", fontSize = 11.sp)
+                                            }
+                                        } else if (prov.keyHelpUrl.isNotBlank()) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(prov.keyHelpUrl)))
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Text("Ambil Key", fontSize = 11.sp, color = KumpulanColors.SkyLight, fontWeight = FontWeight.SemiBold)
+                                                Spacer(Modifier.width(4.dp))
+                                                Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(13.dp), tint = KumpulanColors.SkyLight)
+                                            }
+                                        }
+                                    }
+
+                                    Text(
+                                        prov.description,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    if (prov.keySteps.isNotEmpty() && !ready) {
+                                        TextButton(
+                                            onClick = {
+                                                expandedGuides = if (guideOpen) expandedGuides - prov.id else expandedGuides + prov.id
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text(
+                                                if (guideOpen) "Sembunyikan cara dapat kunci" else "Lihat 3 langkah cara dapat kunci",
+                                                fontSize = 11.sp,
+                                                color = KumpulanColors.SkyLight,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Icon(
+                                                if (guideOpen) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                                null,
+                                                modifier = Modifier.size(15.dp),
+                                                tint = KumpulanColors.SkyLight
+                                            )
+                                        }
+                                        if (guideOpen) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    prov.keySteps.forEachIndexed { idx, stepText ->
+                                                        Text(
+                                                            "${idx + 1}. $stepText",
+                                                            fontSize = 11.sp,
+                                                            lineHeight = 16.sp,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (prov.id == "custom") {
+                                        OutlinedTextField(
+                                            value = endpointInput,
+                                            onValueChange = {
+                                                endpointInput = it
+                                                vm.updateCustomConfig(endpointInput, modelInput)
+                                            },
+                                            label = { Text("Endpoint URL") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
                                         )
+                                        OutlinedTextField(
+                                            value = modelInput,
+                                            onValueChange = {
+                                                modelInput = it
+                                                vm.updateCustomConfig(endpointInput, modelInput)
+                                            },
+                                            label = { Text("Nama Model") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(AiCatalog.customPresets) { p ->
+                                                AssistChip(
+                                                    onClick = {
+                                                        endpointInput = p.endpoint
+                                                        modelInput = p.model
+                                                        vm.updateCustomConfig(endpointInput, modelInput)
+                                                    },
+                                                    label = { Text(p.name, fontSize = 11.sp) }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    OutlinedTextField(
+                                        value = keyVal,
+                                        onValueChange = { vm.updateApiKey(prov.id, it) },
+                                        singleLine = true,
+                                        placeholder = { Text("Tempel kunci API ${prov.shortName} di sini...") },
+                                        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            Row {
+                                                IconButton(onClick = {
+                                                    val pasted = clipboard.getText()?.text?.trim()?.trim('"', '\'').orEmpty()
+                                                    if (pasted.isNotBlank()) {
+                                                        verifyAndActivate(prov.id, pasted, autoCloseOnSuccess = true)
+                                                    } else {
+                                                        vm.showToast("Clipboard kosong. Salin kunci terlebih dahulu.")
+                                                    }
+                                                }) {
+                                                    Icon(Icons.Rounded.ContentPaste, "Tempel & Verifikasi")
+                                                }
+                                                IconButton(onClick = {
+                                                    showKeys = if (visible) showKeys - prov.id else showKeys + prov.id
+                                                }) {
+                                                    Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null)
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                verifyAndActivate(prov.id, keyVal, autoCloseOnSuccess = true)
+                                            },
+                                            enabled = !isTesting && (prov.id == "custom" || keyVal.isNotBlank() || prov.id == "gemini"),
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                        ) {
+                                            if (isTesting) {
+                                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Menguji...", fontSize = 12.sp)
+                                            } else {
+                                                Icon(Icons.Rounded.Check, null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                                Text("Verifikasi & Gunakan", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                        testStatus[prov.id]?.let { (ok, msg) ->
+                                            Text(
+                                                msg,
+                                                fontSize = 11.sp,
+                                                color = if (ok) KumpulanColors.Emerald else KumpulanColors.Rose,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -600,147 +756,247 @@ fun ApiKeysDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     // Hugging Face token for Image / Video / Kokoro TTS
                     item {
                         val hfVal = vm.apiKeys["huggingface"].orEmpty()
+                        val hfReady = hfVal.isNotBlank()
+                        val hfEditing = "huggingface" in editingProviders || !hfReady
                         val hfVis = "huggingface" in showKeys
                         val hfGuide = "huggingface" in expandedGuides
+                        val hfTesting = testingId == "huggingface"
+
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                            color = if (hfReady && !hfEditing) {
+                                KumpulanColors.Emerald.copy(alpha = 0.08f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (hfReady) KumpulanColors.Emerald.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (hfReady && !hfEditing) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.padding(12.dp).fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Hugging Face Token (Studio Gambar & Suara)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                        Text("Gratis · Dipakai untuk buat gambar FLUX.1 & Kokoro TTS", fontSize = 11.sp, color = KumpulanColors.SkyLight)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.CheckCircle, null, tint = KumpulanColors.Emerald, modifier = Modifier.size(18.dp))
+                                        Column {
+                                            Text("Hugging Face (Gambar & Suara)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                            Text("Terhubung · ${maskKey(hfVal)}", fontSize = 11.sp, color = KumpulanColors.Emerald)
+                                        }
                                     }
-                                    OutlinedButton(
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { editingProviders = editingProviders + "huggingface" },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Edit, "Ubah Token", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                vm.updateApiKey("huggingface", "")
+                                                testStatus = testStatus - "huggingface"
+                                                vm.showToast("Token Hugging Face dihapus.")
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.DeleteOutline, "Hapus Token", modifier = Modifier.size(16.dp), tint = KumpulanColors.Rose)
+                                        }
+                                    }
+                                }
+                            } else {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Hugging Face Token (Studio Gambar & Suara)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                            Text("Gratis · Dipakai untuk buat gambar FLUX.1 & Kokoro TTS", fontSize = 11.sp, color = KumpulanColors.SkyLight)
+                                        }
+                                        if (hfReady) {
+                                            TextButton(onClick = { editingProviders = editingProviders - "huggingface" }) {
+                                                Text("Sembunyikan", fontSize = 11.sp)
+                                            }
+                                        } else {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://huggingface.co/settings/tokens")))
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Text("Ambil Key", fontSize = 11.sp, color = KumpulanColors.SkyLight, fontWeight = FontWeight.SemiBold)
+                                                Spacer(Modifier.width(4.dp))
+                                                Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(13.dp), tint = KumpulanColors.SkyLight)
+                                            }
+                                        }
+                                    }
+                                    TextButton(
                                         onClick = {
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://huggingface.co/settings/tokens")))
+                                            expandedGuides = if (hfGuide) expandedGuides - "huggingface" else expandedGuides + "huggingface"
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Text(
+                                            if (hfGuide) "Sembunyikan cara dapat token" else "Lihat 3 langkah cara dapat token",
+                                            fontSize = 11.sp,
+                                            color = KumpulanColors.SkyLight,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    if (hfGuide) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text("1. Daftar gratis di huggingface.co → Settings → Access Tokens.", fontSize = 11.sp, lineHeight = 16.sp)
+                                                Text("2. Klik 'Create new token', pilih Fine-grained dan centang 'Make calls to Inference Providers'.", fontSize = 11.sp, lineHeight = 16.sp)
+                                                Text("3. Salin token berawalan 'hf_...' lalu tekan Tempel di bawah.", fontSize = 11.sp, lineHeight = 16.sp)
+                                            }
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = hfVal,
+                                        onValueChange = { vm.updateApiKey("huggingface", it) },
+                                        singleLine = true,
+                                        visualTransformation = if (hfVis) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            Row {
+                                                IconButton(onClick = {
+                                                    val pasted = clipboard.getText()?.text?.trim()?.trim('"', '\'').orEmpty()
+                                                    if (pasted.isNotBlank()) {
+                                                        verifyAndActivate("huggingface", pasted, autoCloseOnSuccess = true)
+                                                    } else {
+                                                        vm.showToast("Clipboard kosong. Salin token terlebih dahulu.")
+                                                    }
+                                                }) {
+                                                    Icon(Icons.Rounded.ContentPaste, "Tempel & Verifikasi")
+                                                }
+                                                IconButton(onClick = {
+                                                    showKeys = if (hfVis) showKeys - "huggingface" else showKeys + "huggingface"
+                                                }) {
+                                                    Icon(if (hfVis) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null)
+                                                }
                                             }
                                         },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.height(32.dp)
-                                    ) {
-                                        Text("Ambil Key", fontSize = 11.sp, color = KumpulanColors.SkyLight, fontWeight = FontWeight.SemiBold)
-                                        Spacer(Modifier.width(4.dp))
-                                        Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(13.dp), tint = KumpulanColors.SkyLight)
-                                    }
-                                }
-                                TextButton(
-                                    onClick = {
-                                        expandedGuides = if (hfGuide) expandedGuides - "huggingface" else expandedGuides + "huggingface"
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(28.dp)
-                                ) {
-                                    Text(
-                                        if (hfGuide) "Sembunyikan cara dapat token" else "Lihat 3 langkah cara dapat token",
-                                        fontSize = 11.sp,
-                                        color = KumpulanColors.SkyLight,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                if (hfGuide) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                                        placeholder = { Text("hf_...") },
                                         modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text("1. Daftar gratis di huggingface.co → Settings → Access Tokens.", fontSize = 11.sp, lineHeight = 16.sp)
-                                            Text("2. Klik 'Create new token', pilih Fine-grained dan centang 'Make calls to Inference Providers'.", fontSize = 11.sp, lineHeight = 16.sp)
-                                            Text("3. Salin token berawalan 'hf_...' lalu tekan Tempel di bawah.", fontSize = 11.sp, lineHeight = 16.sp)
-                                        }
-                                    }
-                                }
-                                OutlinedTextField(
-                                    value = hfVal,
-                                    onValueChange = { vm.updateApiKey("huggingface", it) },
-                                    singleLine = true,
-                                    visualTransformation = if (hfVis) VisualTransformation.None else PasswordVisualTransformation(),
-                                    trailingIcon = {
-                                        Row {
-                                            IconButton(onClick = {
-                                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
-                                                if (pasted.isNotBlank()) vm.updateApiKey("huggingface", pasted)
-                                            }) {
-                                                Icon(Icons.Rounded.ContentPaste, "Tempel")
-                                            }
-                                            IconButton(onClick = {
-                                                showKeys = if (hfVis) showKeys - "huggingface" else showKeys + "huggingface"
-                                            }) {
-                                                Icon(if (hfVis) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null)
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                verifyAndActivate("huggingface", hfVal, autoCloseOnSuccess = true)
+                                            },
+                                            enabled = !hfTesting && hfVal.isNotBlank(),
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                        ) {
+                                            if (hfTesting) {
+                                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Menguji...", fontSize = 12.sp)
+                                            } else {
+                                                Icon(Icons.Rounded.Check, null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                                Text("Verifikasi & Pakai", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                             }
                                         }
-                                    },
-                                    placeholder = { Text("hf_...") },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = {
-                                        scope.launch {
-                                            testStatus = testStatus + ("huggingface" to (true to "Menguji..."))
-                                            val r = vm.apiClient.testApiKey(vm.serverBaseUrl, "huggingface", hfVal, "", "")
-                                            testStatus = testStatus + ("huggingface" to (r.ok to r.message))
+                                        testStatus["huggingface"]?.let { (ok, msg) ->
+                                            Text(
+                                                msg,
+                                                fontSize = 11.sp,
+                                                color = if (ok) KumpulanColors.Emerald else KumpulanColors.Rose,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
-                                    }) { Text("Tes Token", fontSize = 12.sp) }
-                                    testStatus["huggingface"]?.let { (ok, msg) ->
-                                        Text(
-                                            msg,
-                                            fontSize = 11.sp,
-                                            color = if (ok) KumpulanColors.Emerald else KumpulanColors.Rose,
-                                            modifier = Modifier.weight(1f)
-                                        )
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Server backend config (advanced / optional)
+                    // Server backend config (collapsed by default so UI remains focused)
                     item {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Server Proxy Backend (Opsional)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                Text(vm.serverStatusText, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                OutlinedTextField(
-                                    value = serverInput,
-                                    onValueChange = { serverInput = it },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    placeholder = { Text("https://...") }
-                                )
-                                Button(onClick = {
-                                    vm.updateServerBaseUrl(serverInput)
-                                    scope.launch {
-                                        serverStatus = "Menguji server..."
-                                        val r = vm.apiClient.checkServerStatus(serverInput)
-                                        serverStatus = r.message
+                                TextButton(
+                                    onClick = { showServerSection = !showServerSection },
+                                    contentPadding = PaddingValues(0.dp),
+                                    modifier = Modifier.fillMaxWidth().height(30.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Pengaturan Server Lanjutan (Opsional)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Icon(
+                                            if (showServerSection) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                            null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
-                                }) { Text("Simpan & Tes Server", fontSize = 12.sp) }
-                                if (serverStatus != null) {
-                                    Text(serverStatus!!, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (showServerSection) {
+                                    Text(vm.serverStatusText, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    OutlinedTextField(
+                                        value = serverInput,
+                                        onValueChange = { serverInput = it },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        placeholder = { Text("https://...") }
+                                    )
+                                    Button(onClick = {
+                                        vm.updateServerBaseUrl(serverInput)
+                                        scope.launch {
+                                            serverStatus = "Menguji server..."
+                                            val r = vm.apiClient.checkServerStatus(serverInput)
+                                            serverStatus = r.message
+                                        }
+                                    }) { Text("Simpan & Tes Server", fontSize = 12.sp) }
+                                    if (serverStatus != null) {
+                                        Text(serverStatus!!, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth().height(46.dp), shape = RoundedCornerShape(12.dp)) {
-                    Text("Selesai", fontWeight = FontWeight.SemiBold)
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        if (readyCount > 0) "Selesai & Mulai ($readyCount Aktif)" else "Tutup",
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
