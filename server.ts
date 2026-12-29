@@ -7,26 +7,37 @@ import fs from 'fs';
 
 dotenv.config();
 
-// Dedicated v1beta client for Gemini TTS / audio models (per SDK requirement)
-const audioAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+// Lazy server-side clients so booting without GEMINI_API_KEY emits no warnings
+let _audioAi: GoogleGenAI | null = null;
+function getAudioAi(): GoogleGenAI {
+  if (!_audioAi) {
+    _audioAi = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return _audioAi;
+}
 
-// Shared server-side client for default Gemini interactions
-const defaultGeminiAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+let _defaultGeminiAi: GoogleGenAI | null = null;
+function getDefaultGeminiAi(): GoogleGenAI {
+  if (!_defaultGeminiAi) {
+    _defaultGeminiAi = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return _defaultGeminiAi;
+}
 
 interface IncomingPart {
   type: 'text' | 'image' | 'document' | 'file' | 'audio' | 'video';
@@ -953,7 +964,7 @@ async function startServer() {
             apiVersion: 'v1beta',
             httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
           })
-        : audioAi;
+        : getAudioAi();
 
       if (engine === 'gemini-dialogue') {
         const lines = Array.isArray(dialogueLines)
@@ -1083,7 +1094,7 @@ async function startServer() {
             apiKey: userGeminiKey,
             httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
           })
-        : defaultGeminiAi;
+        : getDefaultGeminiAi();
 
       const systemPrompt = [
         'Anda adalah motion designer dan creative coder ahli HTML5 Canvas 2D.',
