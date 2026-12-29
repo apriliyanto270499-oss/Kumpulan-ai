@@ -233,6 +233,50 @@ fun KumpulanAiApp(vm: AppViewModel) {
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Studio & Fitur", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        AppScreen.entries.forEach { screen ->
+                            val active = vm.activeScreen == screen
+                            val icon = when (screen) {
+                                AppScreen.CHAT -> Icons.Rounded.ChatBubbleOutline
+                                AppScreen.IMAGE -> Icons.Rounded.Image
+                                AppScreen.VOICE -> Icons.Rounded.GraphicEq
+                                AppScreen.ANIMATION -> Icons.Rounded.SlowMotionVideo
+                            }
+                            Surface(
+                                onClick = {
+                                    vm.activeScreen = screen
+                                    scope.launch { drawerState.close() }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) KumpulanColors.Sky.copy(alpha = 0.16f) else Color.Transparent,
+                                border = if (active) BorderStroke(1.dp, KumpulanColors.Sky.copy(alpha = 0.35f)) else null,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        icon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = if (active) KumpulanColors.SkyLight else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        screen.label,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (active) KumpulanColors.SkyLight else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                     Surface(
                         onClick = {
                             vm.showApiKeysModal = true
@@ -430,39 +474,6 @@ fun KumpulanAiApp(vm: AppViewModel) {
                         }
                     )
                     HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
-                }
-            },
-            bottomBar = {
-                Column {
-                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 0.dp
-                    ) {
-                        AppScreen.entries.forEach { screen ->
-                            val selected = vm.activeScreen == screen
-                            val icon = when (screen) {
-                                AppScreen.CHAT -> Icons.Rounded.ChatBubbleOutline
-                                AppScreen.IMAGE -> Icons.Rounded.Image
-                                AppScreen.VOICE -> Icons.Rounded.GraphicEq
-                                AppScreen.ANIMATION -> Icons.Rounded.SlowMotionVideo
-                            }
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { vm.activeScreen = screen },
-                                alwaysShowLabel = true,
-                                icon = { Icon(icon, screen.label, modifier = Modifier.size(20.dp)) },
-                                label = { Text(screen.label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = KumpulanColors.SkyLight,
-                                    selectedTextColor = KumpulanColors.SkyLight,
-                                    indicatorColor = KumpulanColors.Sky.copy(alpha = 0.14f),
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            )
-                        }
-                    }
                 }
             }
         ) { padding ->
