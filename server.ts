@@ -230,6 +230,37 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '50mb' }));
 
+  // Allow cross-origin requests from Capacitor Android APK (https://localhost / capacitor://localhost)
+  app.use('/api', (req, res, next) => {
+    const origin = getHeaderString(req.headers.origin);
+    const allowedOrigins = new Set([
+      'https://localhost',
+      'http://localhost',
+      'capacitor://localhost',
+      'ionic://localhost',
+      'http://localhost:3000',
+    ]);
+    const configuredAppUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (configuredAppUrl) allowedOrigins.add(configuredAppUrl);
+
+    if (origin && (allowedOrigins.has(origin) || /^http:\/\/localhost:\d+$/.test(origin))) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    } else if (!origin) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, x-gemini-key, x-openai-key, x-anthropic-key, x-groq-key, x-deepseek-key, x-custom-key, x-custom-endpoint, x-provider-key, x-hf-token'
+    );
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   // Check whether server-side Gemini key exists (boolean only, never exposes secret)
   app.get('/api/status', (_req, res) => {
     res.json({

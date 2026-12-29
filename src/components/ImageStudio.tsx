@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ApiKeysState, OPEN_SOURCE_IMAGE_MODELS } from '../types';
+import { apiUrl } from '../lib/api';
 
 interface ImageStudioProps {
   apiKeys: ApiKeysState;
@@ -89,7 +90,7 @@ export default function ImageStudio({
 
     try {
       const fullPrompt = `${clean}${styleSuffix}`;
-      const res = await fetch('/api/generate-image', {
+      const res = await fetch(apiUrl('/api/generate-image'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -26,6 +26,14 @@ import {
   isProviderReady,
   setProviderApiKey,
 } from '../types';
+import {
+  DEFAULT_APK_BACKEND_URL,
+  apiUrl,
+  getSavedServerUrl,
+  isNativeApp,
+  normalizeBaseUrl,
+  setSavedServerUrl,
+} from '../lib/api';
 
 interface ApiKeyModalProps {
   isOpen: boolean;
@@ -57,6 +65,8 @@ export default function ApiKeyModal({
   const [openGuides, setOpenGuides] = useState<Record<string, boolean>>({});
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({});
   const [savedNotice, setSavedNotice] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState(() => getSavedServerUrl());
+  const [serverTest, setServerTest] = useState<TestResult>({ status: 'idle' });
 
   useEffect(() => {
     if (isOpen) {
@@ -96,7 +106,7 @@ export default function ApiKeyModal({
     }));
 
     try {
-      const res = await fetch('/api/test-key', {
+      const res = await fetch(apiUrl('/api/test-key'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -131,7 +141,7 @@ export default function ApiKeyModal({
       huggingface: { status: 'testing', message: 'Menguji token Hugging Face...' },
     }));
     try {
-      const res = await fetch('/api/test-key', {
+      const res = await fetch(apiUrl('/api/test-key'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -720,6 +730,92 @@ export default function ApiKeyModal({
               </button>
             </div>
           )}
+
+          {/* Server Backend (APK / Mobile) */}
+          <section className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0d1320]/70 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold font-display text-slate-900 dark:text-white">
+                  URL Server Backend (APK / Mobile)
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isNativeApp()
+                    ? 'Dipakai oleh aplikasi Android untuk menghubungi proxy API AI.'
+                    : 'Opsional. Biarkan kosong jika memakai aplikasi versi web.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const trimmed = serverUrlInput.trim();
+                  if (trimmed && !normalizeBaseUrl(trimmed)) {
+                    setServerTest({ status: 'error', message: 'URL harus diawali http:// atau https://' });
+                    return;
+                  }
+                  const saved = setSavedServerUrl(trimmed);
+                  setServerUrlInput(saved);
+                  setServerTest({ status: 'testing', message: 'Menguji server...' });
+                  try {
+                    const r = await fetch(apiUrl('/api/status'));
+                    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                    const d = await r.json();
+                    setServerTest({
+                      status: 'ok',
+                      message: d?.hasServerGeminiKey
+                        ? 'Server aktif & Gemini bawaan siap!'
+                        : 'Server aktif (isi kunci API pribadi di atas).',
+                    });
+                  } catch (err: any) {
+                    setServerTest({
+                      status: 'error',
+                      message: err?.message || 'Server tidak dapat dijangkau.',
+                    });
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#080c14] hover:border-sky-500/50 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
+              >
+                Simpan & Tes Server
+              </button>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                value={serverUrlInput}
+                onChange={(e) => setServerUrlInput(e.target.value)}
+                placeholder={isNativeApp() ? DEFAULT_APK_BACKEND_URL : 'Kosongkan untuk default web'}
+                className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#080c14] text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40"
+              />
+              {serverUrlInput && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSavedServerUrl('');
+                    setServerUrlInput('');
+                    setServerTest({ status: 'idle' });
+                  }}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer whitespace-nowrap"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            {serverTest.status !== 'idle' && (
+              <p
+                className={`text-[11px] flex items-center gap-1.5 ${
+                  serverTest.status === 'ok'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : serverTest.status === 'error'
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-slate-500'
+                }`}
+              >
+                {serverTest.status === 'ok' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                {serverTest.status === 'error' && <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
+                {serverTest.status === 'testing' && <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />}
+                <span>{serverTest.message}</span>
+              </p>
+            )}
+          </section>
         </div>
 
         {/* Footer */}

@@ -1,0 +1,152 @@
+name: Build Android APK (Kumpulan AI)
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: 'URL server backend HTTPS (kosongkan untuk default)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build Installable Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform 35
+        run: |
+          yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" >/dev/null || true
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Type-check (TypeScript)
+        run: npm run lint
+
+      - name: Build web bundle for Android
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.API_BASE_URL || 'https://ais-pre-2qjtn7i6g2vohi52myaz4g-1061359989635.asia-east1.run.app' }}
+        run: npm run build
+
+      - name: Generate native Android project (Capacitor)
+        run: |
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+
+      - name: Apply Kumpulan AI launcher icon & permissions
+        run: |
+          if ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y imagemagick
+          fi
+
+          # Set adaptive icon background to match obsidian theme (#05080f)
+          if [ -f android/app/src/main/res/values/ic_launcher_background.xml ]; then
+            sed -i 's/#FFFFFF/#05080f/g' android/app/src/main/res/values/ic_launcher_background.xml
+          fi
+
+          # Generate launcher icons for all Android densities
+          if [ -f public/pwa-512x512.png ]; then
+            for entry in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
+              IFS=":" read -r dpi icon_sz fg_sz <<< "$entry"
+              dir="android/app/src/main/res/mipmap-${dpi}"
+              mkdir -p "$dir"
+              convert public/pwa-512x512.png -resize "${icon_sz}x${icon_sz}" "$dir/ic_launcher.png"
+              convert public/pwa-512x512.png -resize "${icon_sz}x${icon_sz}" "$dir/ic_launcher_round.png"
+              if [ -f public/pwa-maskable-512x512.png ]; then
+                convert public/pwa-maskable-512x512.png -resize "${fg_sz}x${fg_sz}" "$dir/ic_launcher_foreground.png"
+              else
+                convert public/pwa-512x512.png -resize "${fg_sz}x${fg_sz}" "$dir/ic_launcher_foreground.png"
+              fi
+            done
+          fi
+
+          # Patch AndroidManifest.xml cleanly for mic dictation, audio & custom local endpoints
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          content = manifest_path.read_text(encoding="utf-8")
+          if 'android:usesCleartextTraffic="true"' not in content:
+              content = content.replace(
+                  "<application\n",
+                  '<application\n        android:usesCleartextTraffic="true"\n',
+                  1,
+              )
+          extra_perms = [
+              '    <uses-permission android:name="android.permission.RECORD_AUDIO" />',
+              '    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+          ]
+          for perm in extra_perms:
+              if perm.strip() not in content:
+                  content = content.replace("</manifest>", f"{perm}\n</manifest>", 1)
+          manifest_path.write_text(content, encoding="utf-8")
+          PYEOF
+
+      - name: Compile Android APK (Debug Signed)
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: |
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK_PATH"
+          cp "$APK_PATH" KumpulanAI-debug.apk
+          ls -lh KumpulanAI-debug.apk
+
+      - name: Upload Kumpulan AI APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: KumpulanAI-APK
+          path: KumpulanAI-debug.apk
+          retention-days: 30
+
+  release-apk:
+    name: Attach APK to GitHub Release
+    needs: build-apk
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: KumpulanAI-APK
+
+      - name: Attach APK to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: KumpulanAI-debug.apk
+          generate_release_notes: true

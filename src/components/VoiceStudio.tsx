@@ -13,6 +13,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { ApiKeysState, OPEN_SOURCE_TTS_MODELS } from '../types';
+import { apiUrl } from '../lib/api';
 
 interface VoiceStudioProps {
   apiKeys: ApiKeysState;
@@ -301,7 +302,7 @@ export default function VoiceStudio({ apiKeys, onOpenApiKeys, initialText }: Voi
               style,
             };
 
-      const res = await fetch('/api/tts', {
+      const res = await fetch(apiUrl('/api/tts'), {
         method: 'POST',
         headers,
         body: JSON.stringify(body),

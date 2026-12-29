@@ -46,7 +46,10 @@ import {
   X,
 } from 'lucide-react';
 import MarkdownRenderer from './components/MarkdownRenderer';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import type { PickerFilter } from './components/ModelPickerModal';
+import { apiUrl } from './lib/api';
 
 const AnimationStudio = lazy(() => import('./components/AnimationStudio'));
 const ApiKeyModal = lazy(() => import('./components/ApiKeyModal'));
@@ -311,7 +314,7 @@ export default function App() {
 
   // Check if built-in server Gemini key exists
   useEffect(() => {
-    fetch('/api/status')
+    fetch(apiUrl('/api/status'))
       .then((r) => r.json())
       .then((d) => {
         if (typeof d?.hasServerGeminiKey === 'boolean') {
@@ -584,7 +587,7 @@ export default function App() {
         : m.content,
     }));
 
-    const res = await fetch('/api/chat', {
+    const res = await fetch(apiUrl('/api/chat'), {
       method: 'POST',
       headers: buildRequestHeaders(target.provider),
       body: JSON.stringify({
@@ -1487,6 +1490,9 @@ export default function App() {
 
         {/* Sidebar Footer */}
         <div className="p-3 border-t border-slate-200/80 dark:border-slate-800/70 space-y-1 shrink-0">
+          <div className="pb-1">
+            <PWAInstallButton variant="sidebar" />
+          </div>
           <button
             type="button"
             onClick={() => openApiKeysModal()}
@@ -2560,6 +2566,7 @@ export default function App() {
           />
         )}
       </Suspense>
+      <OfflineIndicator />
     </div>
   );
 }

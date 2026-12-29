@@ -1,0 +1,14 @@
+{
+  "appId": "com.kumpulanai.app",
+  "appName": "Kumpulan AI",
+  "webDir": "dist",
+  "backgroundColor": "#05080f",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#05080f"
+  }
+}

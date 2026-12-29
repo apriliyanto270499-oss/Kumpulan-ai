@@ -13,6 +13,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { ApiKeysState, OPEN_SOURCE_VIDEO_MODELS } from '../types';
+import { apiUrl } from '../lib/api';
 
 interface AnimationStudioProps {
   apiKeys: ApiKeysState;
@@ -247,7 +248,7 @@ export default function AnimationStudio({
       if (apiKeys.huggingface.trim()) headers['x-hf-token'] = apiKeys.huggingface.trim();
 
       if (engine === 'canvas') {
-        const res = await fetch('/api/generate-animation', {
+        const res = await fetch(apiUrl('/api/generate-animation'), {
           method: 'POST',
           headers,
           body: JSON.stringify({ prompt: prompt.trim(), style, duration }),
@@ -266,7 +267,7 @@ export default function AnimationStudio({
         });
         setIsPlaying(true);
       } else {
-        const res = await fetch('/api/generate-video', {
+        const res = await fetch(apiUrl('/api/generate-video'), {
           method: 'POST',
           headers,
           body: JSON.stringify({ model: selectedVideoModel, prompt: prompt.trim() }),
