@@ -1,0 +1,6 @@
+{
+  "name": "OmniChat AI Hub",
+  "description": "Multi-Provider AI Chat with Image & Document Analysis and API Key Management",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
