@@ -90,6 +90,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var showTemplatesModal by mutableStateOf(false)
     var showProfileModal by mutableStateOf(false)
 
+    var liveModelsByProvider by mutableStateOf<Map<String, List<AiModelOption>>>(emptyMap())
+        private set
+    var refreshingModelProvider by mutableStateOf<String?>(null)
+        private set
+
     private val activeCalls = mutableListOf<Call>()
     private var nativeTts: TextToSpeech? = null
     private var nativeTtsReady = false
@@ -207,6 +212,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Profil & memori global tersimpan.")
     }
 
+    fun setDiscoveredModels(providerId: String, models: List<AiModelOption>) {
+        if (models.isEmpty()) return
+        liveModelsByProvider = liveModelsByProvider + (providerId to models)
+    }
+
+    fun modelsForProvider(prov: AiProvider): List<AiModelOption> {
+        val live = liveModelsByProvider[prov.id].orEmpty()
+        if (live.isEmpty()) return prov.models
+        val merged = (live + prov.models).distinctBy { it.id }
+        return merged
+    }
+
+    fun refreshLiveModels(providerId: String) {
+        if (refreshingModelProvider == providerId) return
+        val key = when (providerId) {
+            "hf-chat" -> apiKeys["huggingface"].orEmpty().ifBlank { apiKeys["hf-chat"].orEmpty() }
+            else -> apiKeys[providerId].orEmpty()
+        }
+        viewModelScope.launch {
+            refreshingModelProvider = providerId
+            try {
+                val found = apiClient.fetchLiveModels(providerId, key, customEndpoint)
+                if (found.isNotEmpty()) {
+                    liveModelsByProvider = liveModelsByProvider + (providerId to found)
+                    showToast("${found.size} model aktif dimuat.")
+                } else {
+                    showToast("Menggunakan daftar model standar.")
+                }
+            } finally {
+                refreshingModelProvider = null
+            }
+        }
+    }
+
     fun checkServer() {
         viewModelScope.launch {
             val res = apiClient.checkServerStatus(serverBaseUrl)
@@ -286,7 +325,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     mime == "application/pdf" -> "document"
                     else -> "file"
                 }
-                val isText = mime.startsWith("text/") || mime in setOf("application/json", "application/xml", "application/csv")
+                val ext = name.substringAfterLast('.', "").lowercase()
+                val textExts = setOf("txt", "md", "json", "xml", "csv", "kt", "java", "py", "js", "ts", "tsx", "jsx", "html", "css", "sql", "sh", "yaml", "yml", "log", "ini", "toml")
+                val isText = mime.startsWith("text/") ||
+                    mime in setOf("application/json", "application/xml", "application/csv", "application/javascript") ||
+                    ext in textExts
                 val textContent = if (isText) bytes.toString(Charsets.UTF_8).take(120_000) else null
                 pendingAttachments.add(
                     ChatAttachment(
@@ -386,12 +429,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             onChunk = { streamingText = it }
                         )
                         val fallbackFrom = if (idx > 0) AiCatalog.findProvider(primaryTarget.providerId).shortName else null
+                        val actualModelId = result.usedModelId.ifBlank { resolvedModel }
+                        if (idx == 0 && actualModelId != session.modelId && !session.parallelMode && session.providerId != "custom") {
+                            updateCurrentSession { it.copy(modelId = actualModelId) }
+                        }
                         finalReply = ChatMessage(
                             id = "msg_${System.currentTimeMillis() + 1}",
                             role = "assistant",
                             content = result.text.ifBlank { "Tidak ada respons." },
                             providerId = target.providerId,
-                            modelId = resolvedModel,
+                            modelId = actualModelId,
                             sources = result.sources,
                             fallbackFrom = fallbackFrom
                         )

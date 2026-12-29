@@ -15,12 +15,14 @@ import java.util.concurrent.TimeUnit
 
 data class ChatStreamResult(
     val text: String,
-    val sources: List<WebSource> = emptyList()
+    val sources: List<WebSource> = emptyList(),
+    val usedModelId: String = ""
 )
 
 data class TestKeyResult(
     val ok: Boolean,
-    val message: String
+    val message: String,
+    val discoveredModels: List<AiModelOption> = emptyList()
 )
 
 class ApiClient {
@@ -74,6 +76,102 @@ class ApiClient {
                 "Koneksi ke $providerName timeout. Coba kirim ulang atau pilih model yang lebih cepat."
             else -> msg.ifBlank { "Gagal menghubungi $providerName." }
         }
+    }
+
+    private fun isModelUnavailableError(msg: String): Boolean {
+        val lower = msg.lowercase()
+        return lower.contains("does not exist") ||
+            lower.contains("do not have access") ||
+            lower.contains("model_not_found") ||
+            lower.contains("not_found") ||
+            lower.contains("decommissioned") ||
+            lower.contains("deprecated") ||
+            lower.contains("not found") ||
+            lower.contains("unknown model") ||
+            lower.contains("invalid model") ||
+            lower.contains("unsupported model") ||
+            lower.contains("model unavailable") ||
+            (lower.contains("model") && lower.contains("tidak ditemukan")) ||
+            lower.contains("no endpoints found")
+    }
+
+    private fun isChatCapableModelId(id: String): Boolean {
+        val lower = id.lowercase()
+        val blocked = listOf(
+            "whisper", "guard", "embed", "tts", "moderation",
+            "dall-e", "audio", "realtime", "transcribe", "speech",
+            "imagen", "veo", "aqa", "bison", "gecko"
+        )
+        return id.isNotBlank() && blocked.none { lower.contains(it) }
+    }
+
+    suspend fun fetchLiveModels(
+        providerId: String,
+        apiKey: String,
+        customEndpoint: String = ""
+    ): List<AiModelOption> = withContext(Dispatchers.IO) {
+        val trimmedKey = apiKey.trim()
+        if (providerId == "anthropic") return@withContext emptyList()
+        if (providerId == "gemini") {
+            if (trimmedKey.isBlank()) return@withContext emptyList()
+            return@withContext runCatching {
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models?key=$trimmedKey")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) return@use emptyList()
+                    val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("models") ?: return@use emptyList()
+                    val out = mutableListOf<AiModelOption>()
+                    for (i in 0 until arr.length()) {
+                        val m = arr.optJSONObject(i) ?: continue
+                        val rawName = m.optString("name", "").removePrefix("models/")
+                        val methods = m.optJSONArray("supportedGenerationMethods")?.toString().orEmpty()
+                        if (rawName.contains("gemini", ignoreCase = true) &&
+                            methods.contains("generateContent") &&
+                            isChatCapableModelId(rawName)
+                        ) {
+                            val label = m.optString("displayName", rawName).ifBlank { rawName }
+                            out.add(AiModelOption(rawName, label))
+                        }
+                    }
+                    out.take(15)
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        val baseUrl = if (providerId == "custom") {
+            customEndpoint.trim().trimEnd('/')
+        } else {
+            AiCatalog.findProvider(providerId).baseUrl.trimEnd('/')
+        }
+        if (baseUrl.isBlank() || (trimmedKey.isBlank() && providerId != "custom")) return@withContext emptyList()
+
+        runCatching {
+            val reqBuilder = Request.Builder().url("$baseUrl/models").get()
+            if (trimmedKey.isNotBlank()) reqBuilder.header("Authorization", "Bearer $trimmedKey")
+            if (providerId == "openrouter") {
+                reqBuilder.header("HTTP-Referer", "https://kumpulan-ai.app")
+                reqBuilder.header("X-Title", "Kumpulan AI Android")
+            }
+            client.newCall(reqBuilder.build()).execute().use { res ->
+                if (!res.isSuccessful) return@use emptyList()
+                val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("data") ?: return@use emptyList()
+                val rawList = mutableListOf<AiModelOption>()
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val id = m.optString("id", "").trim()
+                    if (!isChatCapableModelId(id)) continue
+                    if (providerId == "openrouter" && !id.endsWith(":free") && id != "openrouter/free") continue
+                    val label = m.optString("name", "").ifBlank { id.substringAfterLast('/') }
+                    rawList.add(AiModelOption(id, label))
+                }
+                if (providerId == "openrouter" && rawList.none { it.id == "openrouter/free" }) {
+                    rawList.add(0, AiModelOption("openrouter/free", "Auto Free Router (Gratis)"))
+                }
+                rawList.distinctBy { it.id }.take(24)
+            }
+        }.getOrDefault(emptyList())
     }
 
     suspend fun checkServerStatus(serverBaseUrl: String): TestKeyResult = withContext(Dispatchers.IO) {
@@ -193,9 +291,21 @@ class ApiClient {
                 client.newCall(reqBuilder.build()).execute().use { res ->
                     val body = res.body?.string().orEmpty()
                     if (res.isSuccessful) {
-                        val count = runCatching { JSONObject(body).optJSONArray("data")?.length() ?: 0 }.getOrDefault(0)
-                        val msg = if (count > 0) "Terhubung langsung! $count model tersedia." else "Terhubung langsung & siap dipakai!"
-                        return@withContext TestKeyResult(true, msg)
+                        val live = runCatching {
+                            val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
+                            val list = mutableListOf<AiModelOption>()
+                            for (i in 0 until arr.length()) {
+                                val id = arr.optJSONObject(i)?.optString("id", "")?.trim().orEmpty()
+                                if (isChatCapableModelId(id)) {
+                                    if (providerId == "openrouter" && !id.endsWith(":free") && id != "openrouter/free") continue
+                                    list.add(AiModelOption(id, id.substringAfterLast('/')))
+                                }
+                            }
+                            list.take(20)
+                        }.getOrDefault(emptyList())
+                        val count = live.size
+                        val msg = if (count > 0) "Terhubung langsung! $count model chat aktif." else "Terhubung langsung & siap dipakai!"
+                        return@withContext TestKeyResult(true, msg, live)
                     }
                     if (res.code == 404 || res.code == 405) {
                         val chatPayload = JSONObject()
@@ -364,60 +474,80 @@ class ApiClient {
             payload.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
         }
 
-        val targetModel = resolvePublicGeminiModel(modelId)
-        val req = Request.Builder()
-            .url("https://generativelanguage.googleapis.com/v1beta/models/$targetModel:streamGenerateContent?alt=sse&key=$apiKey")
-            .post(payload.toString().toRequestBody(jsonMedia))
-            .build()
+        val initialModel = resolvePublicGeminiModel(modelId)
+        val fallbackOrder = listOf(initialModel, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash").distinct()
+        var lastError: Exception? = null
 
-        val call = client.newCall(req)
-        withContext(Dispatchers.Main) { onRegisterCall(call) }
+        for ((attemptIdx, targetModel) in fallbackOrder.withIndex()) {
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/$targetModel:streamGenerateContent?alt=sse&key=$apiKey")
+                .post(payload.toString().toRequestBody(jsonMedia))
+                .build()
 
-        val accumulated = StringBuilder()
-        val sources = mutableListOf<WebSource>()
-        val seenUrls = mutableSetOf<String>()
+            val call = client.newCall(req)
+            withContext(Dispatchers.Main) { onRegisterCall(call) }
 
-        call.execute().use { res ->
-            if (!res.isSuccessful) {
-                val errBody = res.body?.string().orEmpty()
-                throw RuntimeException(parseReadableError(errBody, res.code))
-            }
-            val stream = res.body?.byteStream() ?: throw RuntimeException("Respons Gemini kosong.")
-            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    val trimmed = line?.trim().orEmpty()
-                    if (!trimmed.startsWith("data:")) continue
-                    val dataStr = trimmed.removePrefix("data:").trim()
-                    if (dataStr.isBlank() || dataStr == "[DONE]") continue
-                    val parsed = try { JSONObject(dataStr) } catch (_: Exception) { continue }
-                    val candidates = parsed.optJSONArray("candidates") ?: continue
-                    val first = candidates.optJSONObject(0) ?: continue
-                    val parts = first.optJSONObject("content")?.optJSONArray("parts")
-                    if (parts != null) {
-                        for (i in 0 until parts.length()) {
-                            val chunkText = parts.optJSONObject(i)?.optString("text", "").orEmpty()
-                            if (chunkText.isNotEmpty()) {
-                                accumulated.append(chunkText)
-                                val snap = accumulated.toString()
-                                withContext(Dispatchers.Main) { onChunk(snap) }
-                            }
-                        }
+            val accumulated = StringBuilder()
+            val sources = mutableListOf<WebSource>()
+            val seenUrls = mutableSetOf<String>()
+
+            try {
+                call.execute().use { res ->
+                    if (!res.isSuccessful) {
+                        val errBody = res.body?.string().orEmpty()
+                        throw RuntimeException(parseReadableError(errBody, res.code, "Gemini"))
                     }
-                    val chunks = first.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks")
-                    if (chunks != null) {
-                        for (i in 0 until chunks.length()) {
-                            val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
-                            val url = web.optString("uri", "")
-                            if (url.isNotBlank() && seenUrls.add(url)) {
-                                sources.add(WebSource(url = url, title = web.optString("title", "")))
+                    val stream = res.body?.byteStream() ?: throw RuntimeException("Respons Gemini kosong.")
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            val trimmed = line?.trim().orEmpty()
+                            if (!trimmed.startsWith("data:")) continue
+                            val dataStr = trimmed.removePrefix("data:").trim()
+                            if (dataStr.isBlank() || dataStr == "[DONE]") continue
+                            val parsed = try { JSONObject(dataStr) } catch (_: Exception) { continue }
+                            val candidates = parsed.optJSONArray("candidates") ?: continue
+                            val first = candidates.optJSONObject(0) ?: continue
+                            val parts = first.optJSONObject("content")?.optJSONArray("parts")
+                            if (parts != null) {
+                                for (i in 0 until parts.length()) {
+                                    val chunkText = parts.optJSONObject(i)?.optString("text", "").orEmpty()
+                                    if (chunkText.isNotEmpty()) {
+                                        accumulated.append(chunkText)
+                                        val snap = accumulated.toString()
+                                        withContext(Dispatchers.Main) { onChunk(snap) }
+                                    }
+                                }
+                            }
+                            val chunks = first.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks")
+                            if (chunks != null) {
+                                for (i in 0 until chunks.length()) {
+                                    val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+                                    val url = web.optString("uri", "")
+                                    if (url.isNotBlank() && seenUrls.add(url)) {
+                                        sources.add(WebSource(url = url, title = web.optString("title", "")))
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                return@withContext ChatStreamResult(accumulated.toString(), sources.take(8), usedModelId = targetModel)
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                lastError = if (e is java.io.IOException) {
+                    RuntimeException(friendlyNetworkException(e, "Gemini", "generativelanguage.googleapis.com"))
+                } else {
+                    e
+                }
+                if (attemptIdx < fallbackOrder.lastIndex && isModelUnavailableError(msg)) {
+                    withContext(Dispatchers.Main) { onChunk("") }
+                    continue
+                }
+                throw lastError
             }
         }
-        ChatStreamResult(accumulated.toString(), sources.take(8))
+        throw (lastError ?: RuntimeException("Gagal menghubungi Gemini."))
     }
 
     private suspend fun streamOpenAiCompatibleDirect(
@@ -462,12 +592,64 @@ class ApiClient {
             }
         }
 
+        val provName = AiCatalog.findProvider(providerId).shortName
+        try {
+            return@withContext executeOpenAiStreamAttempt(
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                providerId = providerId,
+                provName = provName,
+                modelId = modelId,
+                formatted = formatted,
+                onRegisterCall = onRegisterCall,
+                onChunk = onChunk
+            )
+        } catch (firstErr: Exception) {
+            val errMsg = firstErr.message.orEmpty()
+            if (isModelUnavailableError(errMsg) && providerId != "custom") {
+                val liveModels = fetchLiveModels(providerId, apiKey, baseUrl)
+                val preferredFallback = liveModels.firstOrNull {
+                    it.id != modelId && (
+                        it.id.contains("llama", ignoreCase = true) ||
+                            it.id.contains("gpt-oss", ignoreCase = true) ||
+                            it.id.contains("qwen", ignoreCase = true) ||
+                            it.id == "openrouter/free"
+                        )
+                } ?: liveModels.firstOrNull { it.id != modelId }
+
+                if (preferredFallback != null) {
+                    withContext(Dispatchers.Main) { onChunk("") }
+                    return@withContext executeOpenAiStreamAttempt(
+                        baseUrl = baseUrl,
+                        apiKey = apiKey,
+                        providerId = providerId,
+                        provName = provName,
+                        modelId = preferredFallback.id,
+                        formatted = formatted,
+                        onRegisterCall = onRegisterCall,
+                        onChunk = onChunk
+                    )
+                }
+            }
+            throw firstErr
+        }
+    }
+
+    private suspend fun executeOpenAiStreamAttempt(
+        baseUrl: String,
+        apiKey: String,
+        providerId: String,
+        provName: String,
+        modelId: String,
+        formatted: JSONArray,
+        onRegisterCall: (Call) -> Unit,
+        onChunk: (String) -> Unit
+    ): ChatStreamResult = withContext(Dispatchers.IO) {
         val payload = JSONObject()
             .put("model", modelId)
             .put("messages", formatted)
             .put("stream", true)
 
-        val provName = AiCatalog.findProvider(providerId).shortName
         val reqBuilder = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/chat/completions")
             .header("Content-Type", "application/json")
@@ -515,13 +697,13 @@ class ApiClient {
                 }
             }
         } catch (e: Exception) {
-            if (e is RuntimeException && e.message?.contains("HTTP") == true) throw e
+            if (e is RuntimeException && (e.message?.contains("HTTP") == true || isModelUnavailableError(e.message.orEmpty()))) throw e
             if (e is java.io.IOException) {
                 throw RuntimeException(friendlyNetworkException(e, provName, baseUrl))
             }
             throw e
         }
-        ChatStreamResult(accumulated.toString(), emptyList())
+        ChatStreamResult(accumulated.toString(), emptyList(), usedModelId = modelId)
     }
 
     private suspend fun streamAnthropicDirect(
@@ -723,32 +905,54 @@ class ApiClient {
     ): GeneratedImage = withContext(Dispatchers.IO) {
         val token = hfToken.trim()
         if (token.isNotBlank()) {
-            val payload = JSONObject()
-                .put("inputs", prompt)
-                .put("parameters", JSONObject().put("width", width).put("height", height))
-            val req = Request.Builder()
-                .url("https://router.huggingface.co/hf-inference/models/$model")
-                .header("Authorization", "Bearer $token")
-                .post(payload.toString().toRequestBody(jsonMedia))
-                .build()
-            client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) {
-                    val err = res.body?.string().orEmpty()
-                    if (res.code == 503) {
-                        throw RuntimeException("Model gambar sedang dimuat di Hugging Face. Coba tekan Buat Gambar sekali lagi.")
+            val modelsToTry = listOf(model, "stabilityai/stable-diffusion-xl-base-1.0").distinct()
+            var lastErr: Exception? = null
+            for ((idx, targetModel) in modelsToTry.withIndex()) {
+                val payload = JSONObject()
+                    .put("inputs", prompt)
+                    .put("parameters", JSONObject().put("width", width).put("height", height))
+                val req = Request.Builder()
+                    .url("https://router.huggingface.co/hf-inference/models/$targetModel")
+                    .header("Authorization", "Bearer $token")
+                    .post(payload.toString().toRequestBody(jsonMedia))
+                    .build()
+                try {
+                    client.newCall(req).execute().use { res ->
+                        val contentType = res.header("Content-Type").orEmpty()
+                        if (!res.isSuccessful || contentType.contains("application/json", ignoreCase = true)) {
+                            val err = res.body?.string().orEmpty()
+                            if (res.code == 503) {
+                                throw RuntimeException("Model gambar sedang dimuat di Hugging Face. Coba tekan Buat Gambar sekali lagi.")
+                            }
+                            if ((res.code == 404 || res.code == 410) && idx < modelsToTry.lastIndex) {
+                                throw IllegalStateException("MODEL_ROUTE_UNAVAILABLE")
+                            }
+                            throw RuntimeException(parseReadableError(err, res.code, "Hugging Face"))
+                        }
+                        val bytes = res.body?.bytes() ?: throw RuntimeException("Gambar kosong.")
+                        if (bytes.isEmpty()) throw RuntimeException("Gambar kosong.")
+                        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                        return@withContext GeneratedImage(
+                            id = "img_${System.currentTimeMillis()}",
+                            prompt = prompt,
+                            model = targetModel,
+                            mimeType = contentType.ifBlank { "image/png" },
+                            base64Data = b64
+                        )
                     }
-                    throw RuntimeException(parseReadableError(err, res.code))
+                } catch (e: Exception) {
+                    if (e.message == "MODEL_ROUTE_UNAVAILABLE" && idx < modelsToTry.lastIndex) {
+                        continue
+                    }
+                    lastErr = if (e is java.io.IOException) {
+                        RuntimeException(friendlyNetworkException(e, "Hugging Face", "router.huggingface.co"))
+                    } else {
+                        e
+                    }
+                    throw lastErr
                 }
-                val bytes = res.body?.bytes() ?: throw RuntimeException("Gambar kosong.")
-                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                return@withContext GeneratedImage(
-                    id = "img_${System.currentTimeMillis()}",
-                    prompt = prompt,
-                    model = model,
-                    mimeType = res.header("Content-Type") ?: "image/png",
-                    base64Data = b64
-                )
             }
+            throw (lastErr ?: RuntimeException("Gagal membuat gambar."))
         }
         throw RuntimeException("Token Hugging Face gratis (hf_...) belum diisi. Buka Pusat Kunci API untuk mengisinya.")
     }
@@ -783,6 +987,69 @@ class ApiClient {
             }
         }
 
+        if (engine == "gemini-lite" && geminiKey.isNotBlank()) {
+            val gKey = geminiKey.trim()
+            val promptText = if (style.isNotBlank()) "Bacakan dengan gaya ($style): $text" else text
+            val payload = JSONObject()
+                .put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", promptText)))
+                    )
+                )
+                .put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("responseModalities", JSONArray().put("AUDIO"))
+                        .put(
+                            "speechConfig",
+                            JSONObject().put(
+                                "voiceConfig",
+                                JSONObject().put(
+                                    "prebuiltVoiceConfig",
+                                    JSONObject().put("voiceName", voice.ifBlank { "Kore" })
+                                )
+                            )
+                        )
+                )
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=$gKey")
+                .post(payload.toString().toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) {
+                    throw RuntimeException(parseReadableError(body, res.code, "Gemini TTS"))
+                }
+                val root = JSONObject(body)
+                val parts = root.optJSONArray("candidates")?.optJSONObject(0)
+                    ?.optJSONObject("content")?.optJSONArray("parts")
+                var inlineObj: JSONObject? = null
+                if (parts != null) {
+                    for (i in 0 until parts.length()) {
+                        val p = parts.optJSONObject(i)
+                        val candidateInline = p?.optJSONObject("inlineData") ?: p?.optJSONObject("inline_data")
+                        if (candidateInline != null && candidateInline.optString("data", "").isNotBlank()) {
+                            inlineObj = candidateInline
+                            break
+                        }
+                    }
+                }
+                val audioB64 = inlineObj?.optString("data", "").orEmpty()
+                if (audioB64.isBlank()) throw RuntimeException("Gemini TTS tidak mengembalikan data audio.")
+                val mime = inlineObj?.optString("mimeType", "").orEmpty()
+                    .ifBlank { inlineObj?.optString("mime_type", "audio/L16;rate=24000").orEmpty() }
+                if (mime.contains("L16", ignoreCase = true) || mime.contains("pcm", ignoreCase = true)) {
+                    val sampleRate = Regex("rate=(\\d+)").find(mime)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 24000
+                    val pcmBytes = android.util.Base64.decode(audioB64, android.util.Base64.DEFAULT)
+                    val wavBytes = wrapPcmAsWav(pcmBytes, sampleRate)
+                    val wavB64 = android.util.Base64.encodeToString(wavBytes, android.util.Base64.NO_WRAP)
+                    return@withContext wavB64 to "audio/wav"
+                }
+                return@withContext audioB64 to mime
+            }
+        }
+
         val payload = JSONObject().apply {
             put("engine", engine)
             put("text", text)
@@ -804,6 +1071,38 @@ class ApiClient {
             val obj = JSONObject(body)
             obj.optString("audioBase64", "") to obj.optString("mimeType", "audio/wav")
         }
+    }
+
+    private fun wrapPcmAsWav(pcmData: ByteArray, sampleRate: Int, channels: Int = 1, bitsPerSample: Int = 16): ByteArray {
+        val totalDataLen = pcmData.size + 36
+        val byteRate = sampleRate * channels * bitsPerSample / 8
+        val header = ByteArray(44)
+        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte(); header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+        header[4] = (totalDataLen and 0xff).toByte()
+        header[5] = ((totalDataLen shr 8) and 0xff).toByte()
+        header[6] = ((totalDataLen shr 16) and 0xff).toByte()
+        header[7] = ((totalDataLen shr 24) and 0xff).toByte()
+        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte(); header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte(); header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+        header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0
+        header[20] = 1; header[21] = 0
+        header[22] = channels.toByte(); header[23] = 0
+        header[24] = (sampleRate and 0xff).toByte()
+        header[25] = ((sampleRate shr 8) and 0xff).toByte()
+        header[26] = ((sampleRate shr 16) and 0xff).toByte()
+        header[27] = ((sampleRate shr 24) and 0xff).toByte()
+        header[28] = (byteRate and 0xff).toByte()
+        header[29] = ((byteRate shr 8) and 0xff).toByte()
+        header[30] = ((byteRate shr 16) and 0xff).toByte()
+        header[31] = ((byteRate shr 24) and 0xff).toByte()
+        header[32] = (channels * bitsPerSample / 8).toByte(); header[33] = 0
+        header[34] = bitsPerSample.toByte(); header[35] = 0
+        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte(); header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+        header[40] = (pcmData.size and 0xff).toByte()
+        header[41] = ((pcmData.size shr 8) and 0xff).toByte()
+        header[42] = ((pcmData.size shr 16) and 0xff).toByte()
+        header[43] = ((pcmData.size shr 24) and 0xff).toByte()
+        return header + pcmData
     }
 
     suspend fun generateAnimation(
@@ -841,12 +1140,17 @@ class ApiClient {
                 .build()
             client.newCall(req).execute().use { res ->
                 val body = res.body?.string().orEmpty()
-                if (!res.isSuccessful) throw RuntimeException(parseReadableError(body, res.code))
+                if (!res.isSuccessful) throw RuntimeException(parseReadableError(body, res.code, "Gemini"))
                 val root = JSONObject(body)
-                val rawJson = root.optJSONArray("candidates")?.optJSONObject(0)
+                val rawText = root.optJSONArray("candidates")?.optJSONObject(0)
                     ?.optJSONObject("content")?.optJSONArray("parts")
                     ?.optJSONObject(0)?.optString("text", "{}").orEmpty()
-                val parsed = JSONObject(rawJson)
+                val cleanedJson = rawText.trim()
+                    .removePrefix("```json")
+                    .removePrefix("```")
+                    .removeSuffix("```")
+                    .trim()
+                val parsed = JSONObject(cleanedJson)
                 return@withContext GeneratedAnimation(
                     id = "anim_${System.currentTimeMillis()}",
                     title = parsed.optString("title", "Animasi AI"),

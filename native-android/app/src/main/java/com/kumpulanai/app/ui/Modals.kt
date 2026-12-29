@@ -22,6 +22,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -49,7 +50,7 @@ fun ModelPickerDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         val matchQ = query.isBlank() ||
             p.name.contains(query, ignoreCase = true) ||
             p.description.contains(query, ignoreCase = true) ||
-            p.models.any { it.label.contains(query, ignoreCase = true) }
+            vm.modelsForProvider(p).any { it.label.contains(query, ignoreCase = true) || it.id.contains(query, ignoreCase = true) }
         matchCat && matchQ
     }.sortedByDescending { vm.isProviderReady(it.id) }
 
@@ -124,6 +125,8 @@ fun ModelPickerDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                 ) {
                     items(filtered, key = { it.id }) { prov ->
                         val ready = vm.isProviderReady(prov.id)
+                        val provModels = vm.modelsForProvider(prov)
+                        val isRefreshing = vm.refreshingModelProvider == prov.id
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
@@ -153,16 +156,37 @@ fun ModelPickerDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                                             Text("Pasang Key", fontSize = 11.sp, color = KumpulanColors.Amber, fontWeight = FontWeight.Bold)
                                         }
                                     } else {
-                                        Text(
-                                            "Siap",
-                                            fontSize = 11.sp,
-                                            color = KumpulanColors.Emerald,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (prov.id != "anthropic") {
+                                                TextButton(
+                                                    onClick = { vm.refreshLiveModels(prov.id) },
+                                                    enabled = !isRefreshing,
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                    modifier = Modifier.height(26.dp)
+                                                ) {
+                                                    if (isRefreshing) {
+                                                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
+                                                    } else {
+                                                        Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(13.dp), tint = KumpulanColors.SkyLight)
+                                                        Spacer(Modifier.width(3.dp))
+                                                        Text("Segarkan", fontSize = 11.sp, color = KumpulanColors.SkyLight)
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                "Siap",
+                                                fontSize = 11.sp,
+                                                color = KumpulanColors.Emerald,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                     }
                                 }
                                 Text(prov.description, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 15.sp)
-                                prov.models.forEach { m ->
+                                provModels.forEach { m ->
                                     val isSelected = if (session.parallelMode) {
                                         session.selectedTargets.any { it.providerId == prov.id && it.modelId == m.id }
                                     } else {
@@ -197,8 +221,17 @@ fun ModelPickerDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(m.label, fontSize = 12.sp)
-                                            if (isSelected) Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp), tint = KumpulanColors.SkyLight)
+                                            Text(
+                                                m.label,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (isSelected) {
+                                                Spacer(Modifier.width(8.dp))
+                                                Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp), tint = KumpulanColors.SkyLight)
+                                            }
                                         }
                                     }
                                 }
@@ -545,6 +578,9 @@ fun ApiKeysDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                                                 endpointInput,
                                                 if (prov.id == "custom") modelInput else prov.models.first().id
                                             )
+                                            if (r.ok && r.discoveredModels.isNotEmpty()) {
+                                                vm.setDiscoveredModels(prov.id, r.discoveredModels)
+                                            }
                                             testStatus = testStatus + (prov.id to (r.ok to r.message))
                                         }
                                     }) { Text("Tes Koneksi", fontSize = 12.sp) }

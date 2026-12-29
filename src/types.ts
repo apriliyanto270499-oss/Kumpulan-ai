@@ -535,6 +535,8 @@ export const AI_PROVIDERS: ProviderConfig[] = [
     ],
     models: [
       { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B', desc: 'Open-source serba bisa dan super cepat', supportsFiles: true },
+      { id: 'openai/gpt-oss-120b', name: 'GPT-OSS 120B', desc: 'Model open-weight besar dan sangat cerdas di Groq', supportsFiles: true },
+      { id: 'openai/gpt-oss-20b', name: 'GPT-OSS 20B', desc: 'Cepat, akurat, dan ringan di Groq', supportsFiles: true },
       { id: 'llama-3.1-8b-instant', name: 'Llama 3.1 8B Instant', desc: 'Respons instan untuk chat dan ringkasan', supportsFiles: true },
     ],
   },

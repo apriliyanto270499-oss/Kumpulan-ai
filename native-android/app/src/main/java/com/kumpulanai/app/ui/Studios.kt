@@ -1,8 +1,12 @@
 package com.kumpulanai.app.ui
 
 import android.annotation.SuppressLint
+import android.content.ContentValues
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.WebView
 import androidx.compose.foundation.BorderStroke
@@ -18,7 +22,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,6 +42,7 @@ fun ImageStudioScreen(vm: AppViewModel) {
     var styleSuffix by remember { mutableStateOf("") }
     var aspect by remember { mutableStateOf("1:1") }
     val hasHfToken = !vm.apiKeys["huggingface"].isNullOrBlank()
+    val context = LocalContext.current
 
     val styles = listOf(
         "Bebas" to "",
@@ -152,7 +159,11 @@ fun ImageStudioScreen(vm: AppViewModel) {
                         Image(
                             bitmap = bitmap.asImageBitmap(),
                             contentDescription = img.prompt,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp, max = 380.dp)
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 200.dp, max = 380.dp)
+                                .clip(RoundedCornerShape(12.dp))
                         )
                     }
                     Text(img.prompt, fontSize = 12.sp, maxLines = 2)
@@ -161,6 +172,39 @@ fun ImageStudioScreen(vm: AppViewModel) {
                             Icon(Icons.Rounded.Chat, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Analisis di Chat", fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = {
+                            runCatching {
+                                val bytes = Base64.decode(img.base64Data, Base64.DEFAULT)
+                                val ext = if (img.mimeType.contains("jpeg") || img.mimeType.contains("jpg")) "jpg" else "png"
+                                val fileName = "kumpulan_ai_${img.createdAt}.$ext"
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    val values = ContentValues().apply {
+                                        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                                        put(MediaStore.Images.Media.MIME_TYPE, img.mimeType)
+                                        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/KumpulanAI")
+                                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                                    }
+                                    val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                                        ?: error("Gagal membuat file galeri")
+                                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                                    values.clear()
+                                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                                    context.contentResolver.update(uri, values, null, null)
+                                    vm.showToast("Gambar disimpan ke Galeri (Pictures/KumpulanAI)")
+                                } else {
+                                    val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.filesDir
+                                    val outFile = File(dir, fileName)
+                                    outFile.writeBytes(bytes)
+                                    vm.showToast("Gambar disimpan: ${outFile.name}")
+                                }
+                            }.onFailure {
+                                vm.showToast("Gagal menyimpan gambar: ${it.message ?: "error"}")
+                            }
+                        }) {
+                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Simpan", fontSize = 12.sp)
                         }
                     }
                 }
@@ -179,7 +223,7 @@ fun VoiceStudioScreen(vm: AppViewModel) {
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
 
     DisposableEffect(Unit) {
-        onDispose { mediaPlayer?.release() }
+        onDispose { runCatching { mediaPlayer?.release() } }
     }
 
     LaunchedEffect(vm.lastAudioBase64) {
@@ -189,12 +233,19 @@ fun VoiceStudioScreen(vm: AppViewModel) {
             val ext = if (mime.contains("flac")) "flac" else if (mime.contains("mp3") || mime.contains("mpeg")) "mp3" else "wav"
             val f = File(context.cacheDir, "kumpulan_tts.$ext")
             f.writeBytes(Base64.decode(b64, Base64.DEFAULT))
-            mediaPlayer?.release()
+            runCatching { mediaPlayer?.stop() }
+            runCatching { mediaPlayer?.release() }
             mediaPlayer = MediaPlayer().apply {
                 setDataSource(f.absolutePath)
+                setOnCompletionListener { mp ->
+                    runCatching { mp.release() }
+                    if (mediaPlayer === mp) mediaPlayer = null
+                }
                 prepare()
                 start()
             }
+        }.onFailure {
+            vm.showToast("Gagal memutar audio: ${it.message ?: "format tidak didukung"}")
         }
     }
 
@@ -215,7 +266,7 @@ fun VoiceStudioScreen(vm: AppViewModel) {
                     FilterChip(selected = engine == "kokoro", onClick = { engine = "kokoro" }, label = { Text("Kokoro-82M") })
                 }
                 item {
-                    FilterChip(selected = engine == "gemini-lite", onClick = { engine = "gemini-lite" }, label = { Text("Gemini TTS (Server)") })
+                    FilterChip(selected = engine == "gemini-lite", onClick = { engine = "gemini-lite" }, label = { Text("Gemini TTS") })
                 }
             }
         }
@@ -224,6 +275,15 @@ fun VoiceStudioScreen(vm: AppViewModel) {
                 MissingKeyHelperCard(
                     title = "Kokoro-82M Memerlukan Token Hugging Face",
                     description = "Pilih 'Suara HP (Offline)' agar langsung berbunyi tanpa kunci, atau pasang token HF gratis.",
+                    onAction = { vm.showApiKeysModal = true }
+                )
+            }
+        }
+        if (engine == "gemini-lite" && !vm.isProviderReady("gemini")) {
+            item {
+                MissingKeyHelperCard(
+                    title = "Gemini TTS Memerlukan Kunci Gemini",
+                    description = "Pilih 'Suara HP (Offline)' untuk langsung berbicara tanpa kunci, atau pasang kunci Google Gemini gratis.",
                     onAction = { vm.showApiKeysModal = true }
                 )
             }
@@ -283,7 +343,9 @@ fun VoiceStudioScreen(vm: AppViewModel) {
                 OutlinedButton(
                     onClick = {
                         vm.stopNativeSpeech()
-                        mediaPlayer?.stop()
+                        runCatching { mediaPlayer?.stop() }
+                        runCatching { mediaPlayer?.release() }
+                        mediaPlayer = null
                     },
                     modifier = Modifier.weight(1f).height(46.dp),
                     shape = RoundedCornerShape(12.dp)
@@ -305,6 +367,7 @@ fun VoiceStudioScreen(vm: AppViewModel) {
 fun AnimationStudioScreen(vm: AppViewModel) {
     var prompt by remember { mutableStateOf("") }
     var style by remember { mutableStateOf("Futuristik Sinematik") }
+    var replayNonce by remember { mutableIntStateOf(0) }
     val styles = listOf("Futuristik Sinematik", "Neon Cyber", "Minimalis Elegan", "Partikel Kosmik")
     val hasGemini = vm.isProviderReady("gemini")
 
@@ -365,7 +428,13 @@ fun AnimationStudioScreen(vm: AppViewModel) {
         }
         vm.currentAnimation?.let { anim ->
             item {
-                val htmlDoc = remember(anim.id) {
+                val cleanBody = remember(anim.id) {
+                    val trimmed = anim.code.trim()
+                    val fnMatch = Regex("^function\\s+drawFrame\\s*\\([^)]*\\)\\s*\\{([\\s\\S]*)\\}\\s*$").find(trimmed)
+                    fnMatch?.groupValues?.getOrNull(1)?.trim() ?: trimmed
+                }
+                val renderKey = "${anim.id}_$replayNonce"
+                val htmlDoc = remember(renderKey) {
                     """
                     <!doctype html><html><body style="margin:0;background:#05080f;overflow:hidden;">
                     <canvas id="c"></canvas>
@@ -376,7 +445,7 @@ fun AnimationStudioScreen(vm: AppViewModel) {
                     resize();window.addEventListener('resize',resize);
                     const duration=${anim.durationSec};
                     function drawFrame(ctx,w,h,t,duration){
-                    ${anim.code}
+                    $cleanBody
                     }
                     const start=performance.now();
                     function loop(now){
@@ -400,25 +469,36 @@ fun AnimationStudioScreen(vm: AppViewModel) {
                                 WebView(ctx).apply {
                                     settings.javaScriptEnabled = true
                                     settings.allowFileAccess = false
+                                    tag = renderKey
                                     loadDataWithBaseURL(null, htmlDoc, "text/html", "utf-8", null)
                                 }
                             },
                             update = { webView ->
-                                webView.loadDataWithBaseURL(null, htmlDoc, "text/html", "utf-8", null)
+                                if (webView.tag != renderKey) {
+                                    webView.tag = renderKey
+                                    webView.loadDataWithBaseURL(null, htmlDoc, "text/html", "utf-8", null)
+                                }
                             },
-                            modifier = Modifier.fillMaxWidth().height(240.dp)
+                            modifier = Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(12.dp))
                         )
                         if (anim.summary.isNotBlank()) {
                             Text(anim.summary, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (anim.narrationScript.isNotBlank()) {
-                            OutlinedButton(onClick = {
-                                vm.voiceDraftScript = anim.narrationScript
-                                vm.activeScreen = AppScreen.VOICE
-                            }) {
-                                Icon(Icons.Rounded.RecordVoiceOver, null, modifier = Modifier.size(16.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { replayNonce++ }) {
+                                Icon(Icons.Rounded.Replay, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Kirim Narasi ke Studio Suara", fontSize = 12.sp)
+                                Text("Putar Ulang", fontSize = 12.sp)
+                            }
+                            if (anim.narrationScript.isNotBlank()) {
+                                OutlinedButton(onClick = {
+                                    vm.voiceDraftScript = anim.narrationScript
+                                    vm.activeScreen = AppScreen.VOICE
+                                }) {
+                                    Icon(Icons.Rounded.RecordVoiceOver, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Kirim ke Suara", fontSize = 12.sp)
+                                }
                             }
                         }
                     }

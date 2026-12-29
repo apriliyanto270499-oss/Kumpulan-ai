@@ -206,8 +206,9 @@ object AiCatalog {
             description = "Inferensi super cepat dengan kuota gratis harian.",
             models = listOf(
                 AiModelOption("llama-3.3-70b-versatile", "Llama 3.3 70B"),
-                AiModelOption("llama-3.1-8b-instant", "Llama 3.1 8B Instant"),
-                AiModelOption("mixtral-8x7b-32768", "Mixtral 8x7B")
+                AiModelOption("openai/gpt-oss-120b", "GPT-OSS 120B"),
+                AiModelOption("openai/gpt-oss-20b", "GPT-OSS 20B"),
+                AiModelOption("llama-3.1-8b-instant", "Llama 3.1 8B Instant")
             ),
             isFreeTier = true,
             keyHelpUrl = "https://console.groq.com/keys",
@@ -249,8 +250,8 @@ object AiCatalog {
             baseUrl = "https://api.venice.ai/api/v1",
             description = "Platform open-weights privat & minim filter.",
             models = listOf(
+                AiModelOption("venice-uncensored", "Venice Uncensored"),
                 AiModelOption("llama-3.3-70b", "Llama 3.3 70B"),
-                AiModelOption("dolphin-2.9.2-qwen2-72b", "Dolphin Qwen2 72B"),
                 AiModelOption("mistral-31-24b", "Mistral Small 3.1 24B")
             ),
             isOpenWeights = true,

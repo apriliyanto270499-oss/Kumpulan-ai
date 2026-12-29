@@ -918,7 +918,13 @@ private fun ErrorRecoveryBubble(msg: ChatMessage, vm: AppViewModel, session: Cha
         .removePrefix("**Gagal memproses permintaan:**")
         .trim()
         .ifBlank { "Gagal menghubungi penyedia AI." }
-    val modelName = AiCatalog.modelLabel(msg.providerId ?: session.providerId, msg.modelId ?: session.modelId, vm.customModel)
+    val provId = msg.providerId ?: session.providerId
+    val modelName = AiCatalog.modelLabel(provId, msg.modelId ?: session.modelId, vm.customModel)
+    val needsKey = !vm.isProviderReady(provId) ||
+        cleanMsg.contains("kunci api", ignoreCase = true) ||
+        cleanMsg.contains("belum diisi", ignoreCase = true) ||
+        cleanMsg.contains("401") ||
+        cleanMsg.contains("403")
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -940,39 +946,77 @@ private fun ErrorRecoveryBubble(msg: ChatMessage, vm: AppViewModel, session: Cha
                 )
             }
             Text(cleanMsg, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurface)
-            Button(
-                onClick = { vm.showApiKeysModal = true },
-                colors = ButtonDefaults.buttonColors(containerColor = KumpulanColors.Sky),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().height(42.dp)
-            ) {
-                Icon(Icons.Rounded.Key, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Pasang Kunci API", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { vm.showModelPicker = true },
+            if (needsKey) {
+                Button(
+                    onClick = { vm.showApiKeysModal = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = KumpulanColors.Sky),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).height(40.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp)
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
                 ) {
-                    Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Ganti AI", fontSize = 12.sp, maxLines = 1)
+                    Icon(Icons.Rounded.Key, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pasang Kunci API", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
-                OutlinedButton(
-                    onClick = { vm.regenerateReply(msg) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).height(40.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Coba Lagi", fontSize = 12.sp, maxLines = 1)
+                    OutlinedButton(
+                        onClick = { vm.showModelPicker = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(40.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Ganti AI", fontSize = 12.sp, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { vm.regenerateReply(msg) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(40.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Coba Lagi", fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+            } else {
+                Button(
+                    onClick = { vm.showModelPicker = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = KumpulanColors.Sky),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                ) {
+                    Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Ganti Model AI", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { vm.regenerateReply(msg) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(40.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Coba Lagi", fontSize = 12.sp, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { vm.showApiKeysModal = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).height(40.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Key, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Kunci API", fontSize = 12.sp, maxLines = 1)
+                    }
                 }
             }
         }
