@@ -101,21 +101,30 @@ fun ImageStudioScreen(vm: AppViewModel) {
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                listOf("1:1", "16:9", "9:16").forEach { ratio ->
-                    FilterChip(selected = aspect == ratio, onClick = { aspect = ratio }, label = { Text(ratio) })
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    items(listOf("1:1", "16:9", "9:16")) { ratio ->
+                        FilterChip(
+                            selected = aspect == ratio,
+                            onClick = { aspect = ratio },
+                            label = { Text("Rasio $ratio", fontSize = 12.sp, maxLines = 1) }
+                        )
+                    }
                 }
-                Spacer(Modifier.weight(1f))
                 Button(
                     onClick = { vm.generateImage(prompt + styleSuffix, selectedModel, dims.first, dims.second) },
                     enabled = !vm.isGeneratingImage && prompt.isNotBlank(),
-                    modifier = Modifier.height(44.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     if (vm.isGeneratingImage) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Membuat Gambar...", fontWeight = FontWeight.SemiBold)
                     } else {
-                        Text("Buat Gambar")
+                        Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Buat Gambar", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -250,7 +259,7 @@ fun VoiceStudioScreen(vm: AppViewModel) {
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = {
                         if (engine == "native") {
@@ -260,15 +269,15 @@ fun VoiceStudioScreen(vm: AppViewModel) {
                         }
                     },
                     enabled = !vm.isGeneratingTts && script.isNotBlank(),
-                    modifier = Modifier.height(44.dp),
+                    modifier = Modifier.weight(1f).height(46.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     if (vm.isGeneratingTts) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                     } else {
-                        Icon(Icons.Rounded.PlayArrow, null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Putar Suara")
+                        Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Putar Suara", fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
                 OutlinedButton(
@@ -276,12 +285,12 @@ fun VoiceStudioScreen(vm: AppViewModel) {
                         vm.stopNativeSpeech()
                         mediaPlayer?.stop()
                     },
-                    modifier = Modifier.height(44.dp),
+                    modifier = Modifier.weight(1f).height(46.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Icon(Icons.Rounded.Stop, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Berhenti")
+                    Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Berhenti", fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
         }
@@ -337,13 +346,17 @@ fun AnimationStudioScreen(vm: AppViewModel) {
             Button(
                 onClick = { vm.generateAnimation(prompt, style, 6) },
                 enabled = !vm.isGeneratingAnim && prompt.isNotBlank(),
-                modifier = Modifier.height(44.dp),
+                modifier = Modifier.fillMaxWidth().height(46.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 if (vm.isGeneratingAnim) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Membuat Animasi...", fontWeight = FontWeight.SemiBold)
                 } else {
-                    Text("Buat Animasi")
+                    Icon(Icons.Rounded.SlowMotionVideo, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Buat Animasi", fontWeight = FontWeight.SemiBold)
                 }
             }
         }

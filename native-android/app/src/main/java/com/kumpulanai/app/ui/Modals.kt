@@ -25,6 +25,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.kumpulanai.app.data.*
 import com.kumpulanai.app.viewmodel.AppViewModel
 import kotlinx.coroutines.launch
@@ -52,9 +53,12 @@ fun ModelPickerDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         matchCat && matchQ
     }.sortedByDescending { vm.isProviderReady(it.id) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
-            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.9f),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).fillMaxHeight(0.90f),
             shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -277,9 +281,12 @@ fun ApiKeysDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
-            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).fillMaxHeight(0.92f),
             shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -710,9 +717,12 @@ fun TemplatesDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     val cats = listOf("Semua", "Kerja", "Coding", "Belajar", "Konten")
     val list = AiCatalog.promptTemplates.filter { cat == "Semua" || it.category == cat }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
-            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.82f),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).fillMaxHeight(0.84f),
             shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -762,9 +772,12 @@ fun ProfileDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     var tone by remember { mutableStateOf(vm.userProfile.tone) }
     var notes by remember { mutableStateOf(vm.userProfile.extraNotes) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)

@@ -7,11 +7,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 object KumpulanColors {
-    val Obsidian = Color(0xFF05080F)
-    val SurfaceDark = Color(0xFF0B1220)
-    val SurfaceDarkAlt = Color(0xFF111C30)
-    val CodeSurface = Color(0xFF070C16)
-    val BorderDark = Color(0xFF1E293B)
+    val Obsidian = Color(0xFF070B12)
+    val SurfaceDark = Color(0xFF0E1523)
+    val SurfaceDarkAlt = Color(0xFF152033)
+    val CodeSurface = Color(0xFF090F1A)
+    val BorderDark = Color(0xFF1F2B40)
     val Sky = Color(0xFF0EA5E9)
     val SkyLight = Color(0xFF38BDF8)
     val CyanGlow = Color(0xFF22D3EE)

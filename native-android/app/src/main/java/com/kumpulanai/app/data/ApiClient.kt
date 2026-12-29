@@ -37,25 +37,42 @@ class ApiClient {
         else -> modelId.trim()
     }
 
-    private fun parseReadableError(raw: String, code: Int): String {
+    private fun parseReadableError(raw: String, code: Int, providerName: String = "AI"): String {
         val trimmed = raw.trim()
         if (trimmed.startsWith("<!DOCTYPE", ignoreCase = true) || trimmed.startsWith("<html", ignoreCase = true)) {
-            return "Server backend belum aktif / tidak ditemukan (HTTP $code). Tempel kunci API gratis Anda langsung di Pusat Kunci API agar aplikasi berjalan mandiri dari HP."
+            return "Server proxy belum aktif (HTTP $code). Tempel kunci API gratis Anda di Pusat Kunci API agar berjalan langsung dari HP."
         }
-        return try {
+        val extracted = try {
             val obj = JSONObject(trimmed)
             val errObj = obj.optJSONObject("error")
-            val msg = errObj?.optString("message")?.ifBlank { null }
+            errObj?.optString("message")?.ifBlank { null }
                 ?: obj.optString("error").ifBlank { null }
                 ?: obj.optString("message").ifBlank { null }
                 ?: trimmed
-            msg
         } catch (_: Exception) {
-            if (code == 404) {
-                "Server backend mengembalikan HTTP 404 (belum dipublikasikan). Tempel kunci API gratis di Pusat Kunci API untuk mode langsung dari HP."
-            } else {
-                trimmed.ifBlank { "Kesalahan server (HTTP $code)." }
-            }
+            trimmed
+        }
+        return when (code) {
+            401, 403 -> "Kunci API $providerName tidak valid atau ditolak (HTTP $code). Periksa kunci di Pusat Kunci API."
+            402 -> "Kuota/saldo $providerName habis (HTTP 402). Pilih model gratis atau ganti ke Gemini / Groq."
+            404 -> extracted.ifBlank { "Model atau endpoint $providerName tidak ditemukan (HTTP 404). Coba pilih model lain." }
+            429 -> "Batas permintaan sementara $providerName tercapai (HTTP 429). Tunggu sebentar atau ganti model lain."
+            else -> extracted.ifBlank { "Kesalahan server $providerName (HTTP $code)." }
+        }
+    }
+
+    private fun friendlyNetworkException(e: Exception, providerName: String, endpointHint: String = ""): String {
+        val msg = e.message.orEmpty()
+        return when {
+            msg.contains("127.0.0.1") || msg.contains("localhost", ignoreCase = true) ->
+                "Tidak ada server AI lokal aktif di HP ($endpointHint). Ganti AI ke Gemini/Groq/OpenRouter, atau masukkan IP PC Ollama Anda."
+            e is java.net.ConnectException ->
+                "Tidak dapat terhubung ke $providerName. Pastikan server tujuan aktif & internet lancar."
+            e is java.net.UnknownHostException ->
+                "Koneksi internet tidak tersedia atau server $providerName tidak terjangkau."
+            e is java.net.SocketTimeoutException ->
+                "Koneksi ke $providerName timeout. Coba kirim ulang atau pilih model yang lebih cepat."
+            else -> msg.ifBlank { "Gagal menghubungi $providerName." }
         }
     }
 
@@ -266,6 +283,9 @@ class ApiClient {
             } else {
                 AiCatalog.findProvider(providerId).baseUrl.trimEnd('/')
             }
+            if (baseUrl.isBlank() || (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://"))) {
+                throw RuntimeException("URL Endpoint kustom belum valid. Buka Pusat Kunci API untuk mengaturnya.")
+            }
             return@withContext streamOpenAiCompatibleDirect(
                 baseUrl = baseUrl,
                 apiKey = directKey,
@@ -447,39 +467,59 @@ class ApiClient {
             .put("messages", formatted)
             .put("stream", true)
 
+        val provName = AiCatalog.findProvider(providerId).shortName
         val reqBuilder = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/chat/completions")
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(jsonMedia))
         if (apiKey.isNotBlank()) reqBuilder.header("Authorization", "Bearer $apiKey")
+        if (providerId == "openrouter") {
+            reqBuilder.header("HTTP-Referer", "https://kumpulan-ai.app")
+            reqBuilder.header("X-Title", "Kumpulan AI Android")
+        }
 
         val call = client.newCall(reqBuilder.build())
         withContext(Dispatchers.Main) { onRegisterCall(call) }
 
         val accumulated = StringBuilder()
-        call.execute().use { res ->
-            if (!res.isSuccessful) {
-                val errBody = res.body?.string().orEmpty()
-                throw RuntimeException(parseReadableError(errBody, res.code))
-            }
-            val stream = res.body?.byteStream() ?: throw RuntimeException("Respons server kosong.")
-            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    val trimmed = line?.trim().orEmpty()
-                    if (!trimmed.startsWith("data:")) continue
-                    val dataStr = trimmed.removePrefix("data:").trim()
-                    if (dataStr.isBlank() || dataStr == "[DONE]") continue
-                    val parsed = try { JSONObject(dataStr) } catch (_: Exception) { continue }
-                    val choices = parsed.optJSONArray("choices") ?: continue
-                    val delta = choices.optJSONObject(0)?.optJSONObject("delta")?.optString("content", "").orEmpty()
-                    if (delta.isNotEmpty()) {
-                        accumulated.append(delta)
-                        val snap = accumulated.toString()
-                        withContext(Dispatchers.Main) { onChunk(snap) }
+        try {
+            call.execute().use { res ->
+                if (!res.isSuccessful) {
+                    val errBody = res.body?.string().orEmpty()
+                    throw RuntimeException(parseReadableError(errBody, res.code, provName))
+                }
+                val stream = res.body?.byteStream() ?: throw RuntimeException("Respons server $provName kosong.")
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        val trimmed = line?.trim().orEmpty()
+                        if (!trimmed.startsWith("data:")) continue
+                        val dataStr = trimmed.removePrefix("data:").trim()
+                        if (dataStr.isBlank() || dataStr == "[DONE]") continue
+                        val parsed = try { JSONObject(dataStr) } catch (_: Exception) { continue }
+                        if (parsed.has("error")) {
+                            val errObj = parsed.optJSONObject("error")
+                            val errMsg = errObj?.optString("message")?.ifBlank { null }
+                                ?: parsed.optString("error").ifBlank { null }
+                                ?: "Terjadi kesalahan streaming dari $provName."
+                            throw RuntimeException(errMsg)
+                        }
+                        val choices = parsed.optJSONArray("choices") ?: continue
+                        val delta = choices.optJSONObject(0)?.optJSONObject("delta")?.optString("content", "").orEmpty()
+                        if (delta.isNotEmpty()) {
+                            accumulated.append(delta)
+                            val snap = accumulated.toString()
+                            withContext(Dispatchers.Main) { onChunk(snap) }
+                        }
                     }
                 }
             }
+        } catch (e: Exception) {
+            if (e is RuntimeException && e.message?.contains("HTTP") == true) throw e
+            if (e is java.io.IOException) {
+                throw RuntimeException(friendlyNetworkException(e, provName, baseUrl))
+            }
+            throw e
         }
         ChatStreamResult(accumulated.toString(), emptyList())
     }

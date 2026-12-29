@@ -680,7 +680,10 @@ export default function App() {
         throw err;
       }
       const fallbackProv = AI_PROVIDERS.find(
-        (p) => p.id !== primaryTarget.provider && isProviderReady(p.id, apiKeys, hasServerGeminiKey)
+        (p) =>
+          p.id !== 'custom' &&
+          p.id !== primaryTarget.provider &&
+          isProviderReady(p.id, apiKeys, hasServerGeminiKey)
       );
       if (!fallbackProv) throw err;
       const fallbackTarget: ModelTarget = {
@@ -688,19 +691,25 @@ export default function App() {
         model: fallbackProv.models[0].id,
       };
       onDelta('');
-      const fallbackRes = await streamSingleTarget(
-        fallbackTarget,
-        historyMessages,
-        effectiveSystem,
-        signal,
-        onDelta,
-        useWebSearch
-      );
-      return {
-        ...fallbackRes,
-        usedTarget: fallbackTarget,
-        fallbackFrom: AI_PROVIDERS.find((p) => p.id === primaryTarget.provider)?.shortName || primaryTarget.provider,
-      };
+      try {
+        const fallbackRes = await streamSingleTarget(
+          fallbackTarget,
+          historyMessages,
+          effectiveSystem,
+          signal,
+          onDelta,
+          useWebSearch
+        );
+        return {
+          ...fallbackRes,
+          usedTarget: fallbackTarget,
+          fallbackFrom:
+            AI_PROVIDERS.find((p) => p.id === primaryTarget.provider)?.shortName ||
+            primaryTarget.provider,
+        };
+      } catch {
+        throw err;
+      }
     }
   };
 

@@ -257,6 +257,7 @@ fun KumpulanAiApp(vm: AppViewModel) {
             snackbarHost = { SnackbarHost(snackbarHostState) },
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
+                var showTopMenu by remember { mutableStateOf(false) }
                 Column {
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -270,13 +271,13 @@ fun KumpulanAiApp(vm: AppViewModel) {
                                 Surface(
                                     onClick = { vm.showModelPicker = true },
                                     shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f))
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.85f))
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Box(
                                             modifier = Modifier
@@ -294,9 +295,14 @@ fun KumpulanAiApp(vm: AppViewModel) {
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.widthIn(max = 150.dp)
+                                            modifier = Modifier.widthIn(max = 190.dp)
                                         )
-                                        Icon(Icons.Rounded.KeyboardArrowDown, null, modifier = Modifier.size(16.dp))
+                                        Icon(
+                                            Icons.Rounded.KeyboardArrowDown,
+                                            null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
                             } else {
@@ -304,64 +310,100 @@ fun KumpulanAiApp(vm: AppViewModel) {
                             }
                         },
                         actions = {
-                            if (!activeReady && vm.activeScreen == AppScreen.CHAT) {
-                                IconButton(onClick = { vm.showApiKeysModal = true }) {
-                                    Icon(Icons.Rounded.Key, "Pasang Kunci API", tint = KumpulanColors.Amber)
-                                }
+                            IconButton(onClick = { vm.showApiKeysModal = true }) {
+                                Icon(
+                                    Icons.Rounded.Key,
+                                    "Pusat Kunci API",
+                                    tint = if (!activeReady && vm.activeScreen == AppScreen.CHAT) KumpulanColors.Amber else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             if (vm.activeScreen == AppScreen.CHAT) {
-                                IconButton(onClick = { vm.showTemplatesModal = true }) {
-                                    Icon(Icons.Rounded.MenuBook, "Template")
-                                }
-                                IconButton(onClick = { vm.showProfileModal = true }) {
-                                    Icon(Icons.Rounded.Tune, "Profil & Instruksi")
-                                }
-                                IconButton(onClick = {
-                                    val md = vm.exportCurrentSessionMarkdown()
-                                    val share = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, session.title)
-                                        putExtra(Intent.EXTRA_TEXT, md)
+                                Box {
+                                    IconButton(onClick = { showTopMenu = true }) {
+                                        Icon(Icons.Rounded.MoreVert, "Opsi lainnya")
                                     }
-                                    context.startActivity(Intent.createChooser(share, "Bagikan Obrolan"))
-                                }) {
-                                    Icon(Icons.Rounded.Share, "Bagikan")
-                                }
-                            } else {
-                                IconButton(onClick = { vm.showApiKeysModal = true }) {
-                                    Icon(Icons.Rounded.Key, "Pusat Kunci API")
+                                    DropdownMenu(
+                                        expanded = showTopMenu,
+                                        onDismissRequest = { showTopMenu = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Template Prompt", fontSize = 13.sp) },
+                                            leadingIcon = { Icon(Icons.Rounded.MenuBook, null, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                showTopMenu = false
+                                                vm.showTemplatesModal = true
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Instruksi & Profil AI", fontSize = 13.sp) },
+                                            leadingIcon = { Icon(Icons.Rounded.Tune, null, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                showTopMenu = false
+                                                vm.showProfileModal = true
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Bagikan Obrolan", fontSize = 13.sp) },
+                                            leadingIcon = { Icon(Icons.Rounded.Share, null, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                showTopMenu = false
+                                                val md = vm.exportCurrentSessionMarkdown()
+                                                val share = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_SUBJECT, session.title)
+                                                    putExtra(Intent.EXTRA_TEXT, md)
+                                                }
+                                                context.startActivity(Intent.createChooser(share, "Bagikan Obrolan"))
+                                            }
+                                        )
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text(if (vm.darkMode) "Mode Terang" else "Mode Gelap", fontSize = 13.sp) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (vm.darkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                                    null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                showTopMenu = false
+                                                vm.toggleDarkMode()
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
                     )
-                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                 }
             },
             bottomBar = {
                 Column {
-                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 0.dp,
-                        modifier = Modifier.height(64.dp)
+                        tonalElevation = 0.dp
                     ) {
                         AppScreen.entries.forEach { screen ->
                             val selected = vm.activeScreen == screen
                             val icon = when (screen) {
-                                AppScreen.CHAT -> Icons.Rounded.Chat
+                                AppScreen.CHAT -> Icons.Rounded.ChatBubbleOutline
                                 AppScreen.IMAGE -> Icons.Rounded.Image
-                                AppScreen.VOICE -> Icons.Rounded.VolumeUp
-                                AppScreen.ANIMATION -> Icons.Rounded.Movie
+                                AppScreen.VOICE -> Icons.Rounded.GraphicEq
+                                AppScreen.ANIMATION -> Icons.Rounded.SlowMotionVideo
                             }
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { vm.activeScreen = screen },
+                                alwaysShowLabel = true,
                                 icon = { Icon(icon, screen.label, modifier = Modifier.size(20.dp)) },
-                                label = { Text(screen.label, fontSize = 11.sp, maxLines = 1) },
+                                label = { Text(screen.label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = KumpulanColors.SkyLight,
                                     selectedTextColor = KumpulanColors.SkyLight,
-                                    indicatorColor = KumpulanColors.Sky.copy(alpha = 0.16f),
+                                    indicatorColor = KumpulanColors.Sky.copy(alpha = 0.14f),
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -563,126 +605,193 @@ private fun ChatScreenContent(
             }
         }
 
-        // Composer Dock
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+        // Minimalist Unified Composer Dock
+        val activeProv = AiCatalog.findProvider(session.providerId)
+        val canSend = vm.inputMessage.isNotBlank() || vm.pendingAttachments.isNotEmpty()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                // Proactive missing-key banner so beginner users never hit blind HTTP 404
-                if (!activeReady) {
-                    val activeProv = AiCatalog.findProvider(session.providerId)
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = KumpulanColors.Amber.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, KumpulanColors.Amber.copy(alpha = 0.4f)),
-                        modifier = Modifier.fillMaxWidth()
+            if (!activeReady) {
+                Surface(
+                    onClick = { vm.showApiKeysModal = true },
+                    shape = RoundedCornerShape(12.dp),
+                    color = KumpulanColors.Amber.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, KumpulanColors.Amber.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Key, null, tint = KumpulanColors.Amber, modifier = Modifier.size(15.dp))
+                        Text(
+                            "${activeProv.shortName} butuh kunci API gratis",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "Pasang →",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = KumpulanColors.Amber
+                        )
+                    }
+                }
+            }
+
+            if (vm.pendingAttachments.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(vm.pendingAttachments, key = { it.id }) { att ->
+                        InputChip(
+                            selected = false,
+                            onClick = { vm.pendingAttachments.remove(att) },
+                            label = { Text(att.name.take(18), fontSize = 11.sp, maxLines = 1) },
+                            trailingIcon = { Icon(Icons.Rounded.Close, null, modifier = Modifier.size(14.dp)) }
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.9f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
+                    TextField(
+                        value = vm.inputMessage,
+                        onValueChange = { vm.inputMessage = it },
+                        placeholder = {
+                            Text(
+                                "Tanya ${activeProv.shortName} apa saja...",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            disabledContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent
+                        )
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Rounded.Key, null, tint = KumpulanColors.Amber, modifier = Modifier.size(16.dp))
-                            Text(
-                                "${activeProv.shortName} butuh kunci API gratis agar berjalan langsung dari HP.",
-                                fontSize = 11.sp,
-                                modifier = Modifier.weight(1f),
-                                lineHeight = 15.sp
+                            IconButton(onClick = onAttach, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.AddCircleOutline, "Lampirkan file", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = onVoiceDictate, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.MicNone, "Bicara", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                            }
+                            ComposerMiniToggle(
+                                icon = Icons.Rounded.Public,
+                                label = "Web",
+                                active = vm.useWebSearch,
+                                onClick = { vm.toggleWebSearch() }
                             )
-                            TextButton(
-                                onClick = { vm.showApiKeysModal = true },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ComposerMiniToggle(
+                                icon = Icons.Rounded.Shield,
+                                label = "Auto",
+                                active = vm.autoFallback,
+                                onClick = { vm.toggleAutoFallback() }
+                            )
+                        }
+
+                        if (vm.isGenerating) {
+                            Surface(
+                                onClick = { vm.stopGeneration() },
+                                shape = CircleShape,
+                                color = KumpulanColors.Rose,
+                                modifier = Modifier.size(38.dp)
                             ) {
-                                Text("Pasang", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = KumpulanColors.Amber)
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Stop, "Hentikan", tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        } else {
+                            Surface(
+                                onClick = { if (canSend) vm.sendMessage() },
+                                enabled = canSend,
+                                shape = CircleShape,
+                                color = if (canSend) KumpulanColors.Sky else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.ArrowUpward,
+                                        "Kirim",
+                                        tint = if (canSend) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
-
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    item {
-                        FilterChip(
-                            selected = vm.useWebSearch,
-                            onClick = { vm.toggleWebSearch() },
-                            label = { Text("Web Search", fontSize = 11.sp, maxLines = 1) },
-                            leadingIcon = { Icon(Icons.Rounded.Public, null, modifier = Modifier.size(14.dp)) }
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = vm.autoFallback,
-                            onClick = { vm.toggleAutoFallback() },
-                            label = { Text("Cadangan Otomatis", fontSize = 11.sp, maxLines = 1) },
-                            leadingIcon = { Icon(Icons.Rounded.Shield, null, modifier = Modifier.size(14.dp)) }
-                        )
-                    }
-                    item {
-                        val est = AiCatalog.estimateTokens(vm.inputMessage, vm.pendingAttachments)
-                        if (est > 0) {
-                            Text("~$est token", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
-                        }
-                    }
-                }
-
-                if (vm.pendingAttachments.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(vm.pendingAttachments, key = { it.id }) { att ->
-                            InputChip(
-                                selected = false,
-                                onClick = { vm.pendingAttachments.remove(att) },
-                                label = { Text(att.name.take(18), fontSize = 11.sp) },
-                                trailingIcon = { Icon(Icons.Rounded.Close, null, modifier = Modifier.size(14.dp)) }
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    IconButton(onClick = onAttach, modifier = Modifier.size(44.dp)) {
-                        Icon(Icons.Rounded.AttachFile, "Lampiran", tint = KumpulanColors.SkyLight)
-                    }
-                    IconButton(onClick = onVoiceDictate, modifier = Modifier.size(44.dp)) {
-                        Icon(Icons.Rounded.Mic, "Suara", tint = KumpulanColors.SkyLight)
-                    }
-                    OutlinedTextField(
-                        value = vm.inputMessage,
-                        onValueChange = { vm.inputMessage = it },
-                        placeholder = { Text("Ketik pertanyaan Anda di sini...", fontSize = 13.sp) },
-                        maxLines = 4,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    if (vm.isGenerating) {
-                        IconButton(
-                            onClick = { vm.stopGeneration() },
-                            modifier = Modifier.size(46.dp).background(KumpulanColors.Rose, RoundedCornerShape(14.dp))
-                        ) {
-                            Icon(Icons.Rounded.Stop, "Hentikan", tint = Color.White)
-                        }
-                    } else {
-                        IconButton(
-                            onClick = { vm.sendMessage() },
-                            enabled = vm.inputMessage.isNotBlank() || vm.pendingAttachments.isNotEmpty(),
-                            modifier = Modifier
-                                .size(46.dp)
-                                .background(
-                                    if (vm.inputMessage.isNotBlank() || vm.pendingAttachments.isNotEmpty())
-                                        KumpulanColors.Sky
-                                    else
-                                        MaterialTheme.colorScheme.surfaceVariant,
-                                    RoundedCornerShape(14.dp)
-                                )
-                        ) {
-                            Icon(Icons.Rounded.Send, "Kirim", tint = Color.White)
-                        }
-                    }
-                }
             }
+        }
+    }
+}
+
+@Composable
+private fun ComposerMiniToggle(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (active) KumpulanColors.Sky.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(
+            1.dp,
+            if (active) KumpulanColors.Sky.copy(alpha = 0.45f) else Color.Transparent
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                icon,
+                null,
+                modifier = Modifier.size(13.dp),
+                tint = if (active) KumpulanColors.SkyLight else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                label,
+                fontSize = 11.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (active) KumpulanColors.SkyLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
         }
     }
 }
@@ -690,149 +799,115 @@ private fun ChatScreenContent(
 @Composable
 private fun EmptyChatOnboarding(vm: AppViewModel, activeReady: Boolean) {
     Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Futuristic Hero Surface
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            KumpulanColors.Sky.copy(alpha = 0.22f),
-                            KumpulanColors.Indigo.copy(alpha = 0.14f),
-                            MaterialTheme.colorScheme.surface
-                        )
-                    )
-                )
-                .border(1.dp, KumpulanColors.Sky.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
-                .padding(18.dp)
+        // Minimalist Centered Identity Header
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Brush.linearGradient(listOf(KumpulanColors.Sky, KumpulanColors.Indigo))),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                    }
-                    Column {
-                        Text("Kumpulan AI", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                        Text(
-                            if (activeReady) "Mode Langsung HP Siap Digunakan" else "Langkah Awal: Pasang 1 Kunci Gratis",
-                            fontSize = 11.sp,
-                            color = if (activeReady) KumpulanColors.Emerald else KumpulanColors.Amber,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-                Text(
-                    "Semua model AI terbaik (Gemini, Groq, OpenRouter, DeepSeek, Ollama), Studio Gambar, Suara & Animasi dalam satu genggaman.",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 19.sp
-                )
-                if (!activeReady) {
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Brush.linearGradient(listOf(KumpulanColors.Sky, KumpulanColors.Indigo))),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(26.dp))
+            }
+            Text("Kumpulan AI", fontWeight = FontWeight.Bold, fontSize = 22.sp)
+            Text(
+                "Chat multi-AI, Studio Gambar, Suara & Animasi dalam satu tempat.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 18.sp
+            )
+        }
+
+        if (!activeReady) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, KumpulanColors.Sky.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Mulai dalam 1 menit", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = KumpulanColors.SkyLight)
+                    Text(
+                        "Pasang 1 kunci API gratis (Google Gemini, Groq, atau OpenRouter) agar aplikasi langsung terhubung dari HP Anda.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 18.sp
+                    )
                     Button(
                         onClick = { vm.showApiKeysModal = true },
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = KumpulanColors.Sky)
                     ) {
-                        Icon(Icons.Rounded.Key, null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Key, null, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Pasang Kunci API Gratis Sekarang", fontWeight = FontWeight.SemiBold)
+                        Text("Pasang Kunci API Gratis", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { vm.showModelPicker = true },
-                        modifier = Modifier.weight(1f).height(42.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Pilih AI (${AiCatalog.providers.size})", fontSize = 12.sp, maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = { vm.showTemplatesModal = true },
-                        modifier = Modifier.weight(1f).height(42.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Template Prompt", fontSize = 12.sp, maxLines = 1)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { vm.showModelPicker = true },
+                            modifier = Modifier.weight(1f).height(40.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Pilih AI (${AiCatalog.providers.size})", fontSize = 12.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { vm.showTemplatesModal = true },
+                            modifier = Modifier.weight(1f).height(40.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Template Prompt", fontSize = 12.sp, maxLines = 1)
+                        }
                     }
                 }
             }
         }
 
-        // Quick Start 3-Step Card
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Cara Pakai Cepat", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = KumpulanColors.SkyLight)
-                QuickStepRow("1", "Tempel Kunci API Gratis", "Ambil gratis dari Google AI Studio atau Groq lalu tempel di Pusat Kunci API.")
-                QuickStepRow("2", "Pilih Model AI Favorit", "Pakai 1 AI atau nyalakan Mode Paralel untuk bandingkan 3 AI sekaligus.")
-                QuickStepRow("3", "Tanya atau Lampirkan File", "Kirim teks, foto, dokumen PDF, atau pakai mikrofon suara.")
-            }
-        }
-
-        // Starter Prompts
-        Text("Contoh Pertanyaan Cepat", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        val starters = listOf(
-            "Jelaskan apa itu Termux dan 5 perintah dasarnya untuk pemula",
-            "Buatkan ringkasan rencana belajar coding Android Kotlin dalam 7 hari",
-            "Buat ide konten pendek 30 detik yang menarik untuk media sosial"
-        )
-        starters.forEach { promptText ->
-            Surface(
-                onClick = {
-                    if (!activeReady) {
-                        vm.inputMessage = promptText
-                        vm.showApiKeysModal = true
-                    } else {
-                        vm.sendMessage(overrideText = promptText)
-                    }
-                },
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Coba tanyakan",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val starters = listOf(
+                "Jelaskan cara belajar coding Kotlin dari nol dalam 7 hari",
+                "Ringkas ide bisnis digital yang cocok untuk pemula",
+                "Buat naskah video pendek 30 detik yang menarik"
+            )
+            starters.forEach { promptText ->
+                Surface(
+                    onClick = {
+                        if (!activeReady) {
+                            vm.inputMessage = promptText
+                            vm.showApiKeysModal = true
+                        } else {
+                            vm.sendMessage(overrideText = promptText)
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Rounded.Bolt, null, tint = KumpulanColors.SkyLight, modifier = Modifier.size(16.dp))
-                    Text(promptText, fontSize = 12.sp, modifier = Modifier.weight(1f), lineHeight = 17.sp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Bolt, null, tint = KumpulanColors.SkyLight, modifier = Modifier.size(16.dp))
+                        Text(promptText, fontSize = 13.sp, modifier = Modifier.weight(1f), lineHeight = 18.sp)
+                    }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun QuickStepRow(num: String, title: String, desc: String) {
-    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(KumpulanColors.Sky.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(num, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = KumpulanColors.SkyLight)
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Text(desc, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 15.sp)
         }
     }
 }
@@ -847,50 +922,57 @@ private fun ErrorRecoveryBubble(msg: ChatMessage, vm: AppViewModel, session: Cha
 
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = KumpulanColors.Rose.copy(alpha = 0.10f),
-        border = BorderStroke(1.dp, KumpulanColors.Rose.copy(alpha = 0.45f)),
+        color = KumpulanColors.Rose.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, KumpulanColors.Rose.copy(alpha = 0.35f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.ErrorOutline, null, tint = KumpulanColors.Rose, modifier = Modifier.size(18.dp))
-                Text("Koneksi $modelName Terkendala", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = KumpulanColors.Rose)
+                Text(
+                    "Koneksi $modelName Terkendala",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = KumpulanColors.Rose,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Text(cleanMsg, fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    Button(
-                        onClick = { vm.showApiKeysModal = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = KumpulanColors.Sky),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Rounded.Key, null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Pasang Kunci API", fontSize = 12.sp)
-                    }
+            Text(cleanMsg, fontSize = 13.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurface)
+            Button(
+                onClick = { vm.showApiKeysModal = true },
+                colors = ButtonDefaults.buttonColors(containerColor = KumpulanColors.Sky),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().height(42.dp)
+            ) {
+                Icon(Icons.Rounded.Key, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Pasang Kunci API", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { vm.showModelPicker = true },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).height(40.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) {
+                    Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Ganti AI", fontSize = 12.sp, maxLines = 1)
                 }
-                item {
-                    OutlinedButton(
-                        onClick = { vm.showModelPicker = true },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Ganti AI", fontSize = 12.sp)
-                    }
-                }
-                item {
-                    OutlinedButton(
-                        onClick = { vm.regenerateReply(msg) },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Coba Lagi", fontSize = 12.sp)
-                    }
+                OutlinedButton(
+                    onClick = { vm.regenerateReply(msg) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).height(40.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) {
+                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Coba Lagi", fontSize = 12.sp, maxLines = 1)
                 }
             }
         }

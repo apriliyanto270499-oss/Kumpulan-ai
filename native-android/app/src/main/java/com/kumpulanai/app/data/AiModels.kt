@@ -226,8 +226,9 @@ object AiCatalog {
             baseUrl = "https://openrouter.ai/api/v1",
             description = "Akses ratusan model gratis & open-weights termasuk Dolphin Venice.",
             models = listOf(
-                AiModelOption("cognitivecomputations/dolphin-mistral-24b-venice-edition:free", "Dolphin Mistral 24B Venice (Free)"),
+                AiModelOption("openrouter/free", "Auto Free Router (Gratis)"),
                 AiModelOption("meta-llama/llama-3.3-70b-instruct:free", "Llama 3.3 70B (Free)"),
+                AiModelOption("cognitivecomputations/dolphin-mistral-24b-venice-edition:free", "Dolphin Mistral 24B Venice (Free)"),
                 AiModelOption("deepseek/deepseek-r1:free", "DeepSeek R1 (Free)")
             ),
             isFreeTier = true,

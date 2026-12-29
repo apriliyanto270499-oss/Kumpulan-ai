@@ -144,7 +144,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (providerId == "gemini") {
             return hasServerGeminiKey || !apiKeys["gemini"].isNullOrBlank()
         }
-        if (providerId == "custom") return customEndpoint.isNotBlank()
+        if (providerId == "custom") {
+            val ep = customEndpoint.trim()
+            val isDefaultLocalhost = ep.equals("http://localhost:11434/v1", ignoreCase = true) ||
+                ep.equals("http://127.0.0.1:11434/v1", ignoreCase = true)
+            return ep.isNotBlank() && !isDefaultLocalhost
+        }
         if (providerId == "hf-chat") return !apiKeys["huggingface"].isNullOrBlank() || !apiKeys["hf-chat"].isNullOrBlank()
         return !apiKeys[providerId].isNullOrBlank()
     }
@@ -357,12 +362,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val candidates = mutableListOf(primaryTarget)
                 if (autoFallback) {
                     AiCatalog.providers
-                        .filter { it.id != primaryTarget.providerId && isProviderReady(it.id) }
+                        .filter { it.id != "custom" && it.id != primaryTarget.providerId && isProviderReady(it.id) }
                         .take(2)
                         .forEach { candidates.add(ModelTarget(it.id, it.models.first().id)) }
                 }
 
                 var finalReply: ChatMessage? = null
+                var primaryErr: String? = null
                 var lastErr: String? = null
                 for ((idx, target) in candidates.withIndex()) {
                     try {
@@ -391,13 +397,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         break
                     } catch (e: Exception) {
-                        lastErr = e.message ?: "Gagal menghubungi AI."
+                        val msg = e.message ?: "Gagal menghubungi AI."
+                        if (idx == 0) primaryErr = msg
+                        lastErr = msg
                     }
                 }
                 val replyMsg = finalReply ?: ChatMessage(
                     id = "msg_${System.currentTimeMillis() + 1}",
                     role = "assistant",
-                    content = lastErr?.ifBlank { null } ?: "Gagal menghubungi penyedia AI. Periksa kunci API atau koneksi internet Anda.",
+                    content = (primaryErr ?: lastErr)?.ifBlank { null }
+                        ?: "Gagal menghubungi penyedia AI. Periksa kunci API atau koneksi internet Anda.",
                     providerId = primaryTarget.providerId,
                     modelId = primaryTarget.modelId,
                     isError = true
