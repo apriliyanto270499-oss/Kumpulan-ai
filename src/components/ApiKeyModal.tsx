@@ -62,9 +62,14 @@ export default function ApiKeyModal({
   const [filter, setFilter] = useState<FilterTab>('all');
   const [search, setSearch] = useState('');
   const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
-  const [openGuides, setOpenGuides] = useState<Record<string, boolean>>({});
+  const [openGuides, setOpenGuides] = useState<Record<string, boolean>>({
+    gemini: true,
+    groq: true,
+    huggingface: true,
+  });
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({});
   const [savedNotice, setSavedNotice] = useState(false);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const [serverUrlInput, setServerUrlInput] = useState(() => getSavedServerUrl());
   const [serverTest, setServerTest] = useState<TestResult>({ status: 'idle' });
 
@@ -76,6 +81,7 @@ export default function ApiKeyModal({
       }
     } else {
       setSearch('');
+      setPasteNotice(null);
     }
   }, [isOpen, initialSearch]);
 
@@ -93,10 +99,22 @@ export default function ApiKeyModal({
       const text = await navigator.clipboard.readText();
       if (text && text.trim()) {
         setKeyValue(id, text.trim());
+        setPasteNotice(null);
+      } else {
+        setPasteNotice('Clipboard kosong. Salin kunci API terlebih dahulu.');
       }
     } catch {
-      // Fallback silently if browser blocks clipboard read
+      setPasteNotice('Browser membatasi tempel otomatis. Klik kotak kunci lalu tekan Ctrl+V / tahan → Tempel.');
     }
+  };
+
+  const handleQuickJump = (providerSearch: string, guideKey: string) => {
+    setFilter('all');
+    setSearch(providerSearch);
+    setOpenGuides((prev) => ({ ...prev, [guideKey]: true }));
+    setTimeout(() => {
+      document.getElementById(`key-input-${guideKey}`)?.focus();
+    }, 60);
   };
 
   const handleTestConnection = async (provider: ProviderConfig) => {
@@ -174,9 +192,12 @@ export default function ApiKeyModal({
       if (text && text.trim()) {
         onChangeApiKeys({ ...apiKeys, huggingface: text.trim() });
         setTestResults((prev) => ({ ...prev, huggingface: { status: 'idle' } }));
+        setPasteNotice(null);
+      } else {
+        setPasteNotice('Clipboard kosong. Salin token Hugging Face terlebih dahulu.');
       }
     } catch {
-      // ignore clipboard errors
+      setPasteNotice('Browser membatasi tempel otomatis. Klik kotak token lalu tekan Ctrl+V / tahan → Tempel.');
     }
   };
 
@@ -293,23 +314,49 @@ export default function ApiKeyModal({
           </div>
         </div>
 
-        {/* Clean 3-Step Helper Strip */}
-        <div className="px-5 sm:px-6 py-2.5 border-b border-slate-200/70 dark:border-slate-800/60 bg-white dark:bg-[#0b101c] flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-400 shrink-0">
-          <span className="font-medium text-slate-900 dark:text-slate-200">Cara pakai:</span>
-          <span>
-            <span className="font-mono text-sky-600 dark:text-sky-400 mr-1">1.</span>
-            Klik <strong className="font-medium text-slate-800 dark:text-slate-200">Ambil Kunci</strong> di kartu AI
-          </span>
-          <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">→</span>
-          <span>
-            <span className="font-mono text-sky-600 dark:text-sky-400 mr-1">2.</span>
-            Tempel di kotak kunci
-          </span>
-          <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">→</span>
-          <span>
-            <span className="font-mono text-sky-600 dark:text-sky-400 mr-1">3.</span>
-            Klik <strong className="font-medium text-slate-800 dark:text-slate-200">Tes Koneksi</strong>
-          </span>
+        {/* Beginner Explanation & Easiest Free Picks */}
+        <div className="px-5 sm:px-6 py-3 border-b border-slate-200/70 dark:border-slate-800/60 bg-sky-50/50 dark:bg-sky-950/15 space-y-2.5 shrink-0">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                Apa itu Kunci API? (Gratis &amp; Aman)
+              </p>
+              <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Kunci API adalah kode akses gratis dari Google/Groq agar aplikasi terhubung langsung ke AI. Tanpa kartu kredit dan hanya tersimpan di perangkat Anda.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+              Pilihan termudah:
+            </span>
+            <button
+              type="button"
+              onClick={() => handleQuickJump('Google Gemini', 'gemini')}
+              className="px-2.5 py-1 rounded-lg border border-sky-500/35 bg-white dark:bg-[#0d1320] text-sky-700 dark:text-sky-300 font-medium hover:border-sky-500 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              1. Google Gemini (Gratis)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickJump('Groq', 'groq')}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1320] text-slate-700 dark:text-slate-200 font-medium hover:border-sky-500 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              2. Groq (Super Cepat)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickJump('Hugging Face', 'huggingface')}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1320] text-slate-700 dark:text-slate-200 font-medium hover:border-sky-500 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              3. Hugging Face (Gambar &amp; Suara)
+            </button>
+          </div>
+          {pasteNotice && (
+            <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+              {pasteNotice}
+            </p>
+          )}
         </div>
 
         {/* Body: Clean Provider Grid */}

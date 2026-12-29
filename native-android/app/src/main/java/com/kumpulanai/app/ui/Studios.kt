@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.util.Base64
 import android.webkit.WebView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,6 +35,7 @@ fun ImageStudioScreen(vm: AppViewModel) {
     var selectedModel by remember { mutableStateOf(AiCatalog.imageModels.first().id) }
     var styleSuffix by remember { mutableStateOf("") }
     var aspect by remember { mutableStateOf("1:1") }
+    val hasHfToken = !vm.apiKeys["huggingface"].isNullOrBlank()
 
     val styles = listOf(
         "Bebas" to "",
@@ -57,13 +59,22 @@ fun ImageStudioScreen(vm: AppViewModel) {
             Text("Studio Gambar AI (Open-Source)", fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Text("FLUX.1 & SDXL menggunakan token Hugging Face gratis.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (!hasHfToken) {
+            item {
+                MissingKeyHelperCard(
+                    title = "Butuh Token Hugging Face (Gratis)",
+                    description = "Buat token gratis hf_... di Hugging Face lalu tempel di Pusat Kunci API agar dapat membuat gambar langsung dari HP.",
+                    onAction = { vm.showApiKeysModal = true }
+                )
+            }
+        }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(AiCatalog.imageModels) { m ->
                     FilterChip(
                         selected = selectedModel == m.id,
                         onClick = { selectedModel = m.id },
-                        label = { Text(m.label, fontSize = 12.sp) }
+                        label = { Text(m.label, fontSize = 12.sp, maxLines = 1) }
                     )
                 }
             }
@@ -72,7 +83,7 @@ fun ImageStudioScreen(vm: AppViewModel) {
             OutlinedTextField(
                 value = prompt,
                 onValueChange = { prompt = it },
-                label = { Text("Deskripsikan gambar") },
+                label = { Text("Deskripsikan gambar yang diinginkan") },
                 minLines = 3,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp)
@@ -84,7 +95,7 @@ fun ImageStudioScreen(vm: AppViewModel) {
                     FilterChip(
                         selected = styleSuffix == suffix,
                         onClick = { styleSuffix = suffix },
-                        label = { Text(label, fontSize = 12.sp) }
+                        label = { Text(label, fontSize = 12.sp, maxLines = 1) }
                     )
                 }
             }
@@ -97,7 +108,9 @@ fun ImageStudioScreen(vm: AppViewModel) {
                 Spacer(Modifier.weight(1f))
                 Button(
                     onClick = { vm.generateImage(prompt + styleSuffix, selectedModel, dims.first, dims.second) },
-                    enabled = !vm.isGeneratingImage && prompt.isNotBlank()
+                    enabled = !vm.isGeneratingImage && prompt.isNotBlank(),
+                    modifier = Modifier.height(44.dp),
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     if (vm.isGeneratingImage) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -122,6 +135,7 @@ fun ImageStudioScreen(vm: AppViewModel) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -181,7 +195,7 @@ fun VoiceStudioScreen(vm: AppViewModel) {
     ) {
         item {
             Text("Studio Suara (Text-to-Speech)", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Text("Ubah naskah jadi suara lokal offline, Gemini TTS, atau Kokoro-82M open-source.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Ubah teks jadi suara HP offline (gratis tanpa kunci), Gemini TTS, atau Kokoro-82M.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -189,11 +203,20 @@ fun VoiceStudioScreen(vm: AppViewModel) {
                     FilterChip(selected = engine == "native", onClick = { engine = "native" }, label = { Text("Suara HP (Offline)") })
                 }
                 item {
-                    FilterChip(selected = engine == "gemini-lite", onClick = { engine = "gemini-lite" }, label = { Text("Gemini 3.8 TTS") })
-                }
-                item {
                     FilterChip(selected = engine == "kokoro", onClick = { engine = "kokoro" }, label = { Text("Kokoro-82M") })
                 }
+                item {
+                    FilterChip(selected = engine == "gemini-lite", onClick = { engine = "gemini-lite" }, label = { Text("Gemini TTS (Server)") })
+                }
+            }
+        }
+        if (engine == "kokoro" && vm.apiKeys["huggingface"].isNullOrBlank()) {
+            item {
+                MissingKeyHelperCard(
+                    title = "Kokoro-82M Memerlukan Token Hugging Face",
+                    description = "Pilih 'Suara HP (Offline)' agar langsung berbunyi tanpa kunci, atau pasang token HF gratis.",
+                    onAction = { vm.showApiKeysModal = true }
+                )
             }
         }
         item {
@@ -236,7 +259,9 @@ fun VoiceStudioScreen(vm: AppViewModel) {
                             vm.generateTtsAudio(engine, script, voice, style)
                         }
                     },
-                    enabled = !vm.isGeneratingTts && script.isNotBlank()
+                    enabled = !vm.isGeneratingTts && script.isNotBlank(),
+                    modifier = Modifier.height(44.dp),
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     if (vm.isGeneratingTts) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -246,10 +271,14 @@ fun VoiceStudioScreen(vm: AppViewModel) {
                         Text("Putar Suara")
                     }
                 }
-                OutlinedButton(onClick = {
-                    vm.stopNativeSpeech()
-                    mediaPlayer?.stop()
-                }) {
+                OutlinedButton(
+                    onClick = {
+                        vm.stopNativeSpeech()
+                        mediaPlayer?.stop()
+                    },
+                    modifier = Modifier.height(44.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
                     Icon(Icons.Rounded.Stop, null)
                     Spacer(Modifier.width(4.dp))
                     Text("Berhenti")
@@ -268,6 +297,7 @@ fun AnimationStudioScreen(vm: AppViewModel) {
     var prompt by remember { mutableStateOf("") }
     var style by remember { mutableStateOf("Futuristik Sinematik") }
     val styles = listOf("Futuristik Sinematik", "Neon Cyber", "Minimalis Elegan", "Partikel Kosmik")
+    val hasGemini = vm.isProviderReady("gemini")
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -276,6 +306,15 @@ fun AnimationStudioScreen(vm: AppViewModel) {
         item {
             Text("Studio Animasi 60fps", fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Text("Buat animasi Canvas 2D interaktif & naskah narasi dari teks.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (!hasGemini) {
+            item {
+                MissingKeyHelperCard(
+                    title = "Butuh Kunci Gemini Gratis",
+                    description = "Pasang kunci Google Gemini gratis di Pusat Kunci API untuk membuat animasi 60fps langsung dari HP.",
+                    onAction = { vm.showApiKeysModal = true }
+                )
+            }
         }
         item {
             OutlinedTextField(
@@ -290,14 +329,16 @@ fun AnimationStudioScreen(vm: AppViewModel) {
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(styles) { st ->
-                    FilterChip(selected = style == st, onClick = { style = st }, label = { Text(st, fontSize = 12.sp) })
+                    FilterChip(selected = style == st, onClick = { style = st }, label = { Text(st, fontSize = 12.sp, maxLines = 1) })
                 }
             }
         }
         item {
             Button(
                 onClick = { vm.generateAnimation(prompt, style, 6) },
-                enabled = !vm.isGeneratingAnim && prompt.isNotBlank()
+                enabled = !vm.isGeneratingAnim && prompt.isNotBlank(),
+                modifier = Modifier.height(44.dp),
+                shape = RoundedCornerShape(12.dp)
             ) {
                 if (vm.isGeneratingAnim) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -334,7 +375,11 @@ fun AnimationStudioScreen(vm: AppViewModel) {
                     </script></body></html>
                     """.trimIndent()
                 }
-                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f))
+                ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(anim.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         AndroidView(
@@ -365,6 +410,31 @@ fun AnimationStudioScreen(vm: AppViewModel) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MissingKeyHelperCard(
+    title: String,
+    description: String,
+    onAction: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = KumpulanColors.Amber.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, KumpulanColors.Amber.copy(alpha = 0.4f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.Key, null, tint = KumpulanColors.Amber, modifier = Modifier.size(16.dp))
+                Text(title, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = KumpulanColors.Amber)
+            }
+            Text(description, fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                Text("Buka Pusat Kunci API →", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = KumpulanColors.SkyLight)
             }
         }
     }

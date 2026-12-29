@@ -602,8 +602,19 @@ export default function App() {
     });
 
     if (!res.ok) {
-      const errJson = await res.json().catch(() => ({ error: `Error HTTP ${res.status}` }));
-      throw new Error(errJson.error || `Gagal menghubungi ${target.provider}.`);
+      const rawText = await res.text().catch(() => '');
+      let errMsg = `Error HTTP ${res.status}`;
+      if (rawText.trimStart().startsWith('<') || res.status === 404) {
+        errMsg = `Server API mengembalikan HTTP ${res.status} (belum aktif). Buka Pusat Kunci API untuk memasang kunci API pribadi atau periksa koneksi server.`;
+      } else {
+        try {
+          const errJson = JSON.parse(rawText);
+          errMsg = errJson.error || errJson.message || errMsg;
+        } catch {
+          if (rawText.trim()) errMsg = rawText.trim().slice(0, 260);
+        }
+      }
+      throw new Error(errMsg);
     }
 
     const reader = res.body?.getReader();
@@ -2128,6 +2139,25 @@ export default function App() {
                             <RefreshCw className="w-3 h-3" />
                             <span>Ulangi</span>
                           </button>
+                          {replyText.startsWith('**Gagal') && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openApiKeysModal(msg.provider)}
+                                className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium hover:underline cursor-pointer"
+                              >
+                                <KeyRound className="w-3 h-3" />
+                                <span>Pasang Kunci API</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowModelModal(true)}
+                                className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 font-medium hover:underline cursor-pointer"
+                              >
+                                <span>Ganti AI</span>
+                              </button>
+                            </>
+                          )}
                         </>
                       )}
                     </div>
@@ -2446,6 +2476,39 @@ export default function App() {
         </div>
         </>
         )}
+
+        {/* Mobile Bottom Studio Switcher (Thumb-ergonomic, md:hidden) */}
+        <nav
+          aria-label="Navigasi Studio Mobile"
+          className="md:hidden h-14 px-2 border-t border-slate-200/90 dark:border-slate-800/80 bg-white/95 dark:bg-[#070b14]/95 backdrop-blur-md grid grid-cols-4 gap-1 shrink-0 print:hidden z-20"
+        >
+          {(
+            [
+              { id: 'chat', label: 'Chat', icon: MessageSquare },
+              { id: 'image', label: 'Gambar', icon: ImageIcon },
+              { id: 'voice', label: 'Suara', icon: Volume2 },
+              { id: 'animation', label: 'Animasi', icon: Film },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeView === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveView(tab.id)}
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-sky-500/12 text-sky-600 dark:text-sky-400'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </main>
 
       {/* MODALS (lazy-loaded on demand) */}

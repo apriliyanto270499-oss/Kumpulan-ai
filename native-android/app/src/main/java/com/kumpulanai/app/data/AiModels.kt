@@ -43,7 +43,10 @@ data class AiProvider(
     val models: List<AiModelOption>,
     val isFreeTier: Boolean = false,
     val isOpenWeights: Boolean = false,
-    val supportsVision: Boolean = false
+    val supportsVision: Boolean = false,
+    val keyHelpUrl: String = "",
+    val tierNote: String = "",
+    val keySteps: List<String> = emptyList()
 )
 
 data class ModelTarget(
@@ -86,7 +89,8 @@ data class ChatMessage(
     val attachments: List<ChatAttachment> = emptyList(),
     val parallelReplies: List<ParallelReply> = emptyList(),
     val sources: List<WebSource> = emptyList(),
-    val fallbackFrom: String? = null
+    val fallbackFrom: String? = null,
+    val isError: Boolean = false
 )
 
 data class ChatSession(
@@ -184,7 +188,14 @@ object AiCatalog {
                 AiModelOption("gemini-2.5-flash", "Gemini 2.5 Flash")
             ),
             isFreeTier = true,
-            supportsVision = true
+            supportsVision = true,
+            keyHelpUrl = "https://aistudio.google.com/apikey",
+            tierNote = "Gratis tanpa kartu kredit · Paling disarankan",
+            keySteps = listOf(
+                "Ketuk tombol 'Ambil Key' untuk membuka Google AI Studio dan masuk dengan akun Google Anda.",
+                "Tekan 'Create API key' lalu pilih proyek (atau 'Create API key in new project').",
+                "Salin kunci berawalan 'AIza...', lalu tekan tombol Tempel di kolom bawah."
+            )
         ),
         AiProvider(
             id = "groq",
@@ -198,7 +209,14 @@ object AiCatalog {
                 AiModelOption("llama-3.1-8b-instant", "Llama 3.1 8B Instant"),
                 AiModelOption("mixtral-8x7b-32768", "Mixtral 8x7B")
             ),
-            isFreeTier = true
+            isFreeTier = true,
+            keyHelpUrl = "https://console.groq.com/keys",
+            tierNote = "Gratis harian tanpa kartu kredit · Super cepat",
+            keySteps = listOf(
+                "Ketuk 'Ambil Key' untuk membuka Groq Console dan login dengan akun Google atau GitHub.",
+                "Tekan tombol 'Create API Key', beri nama bebas (mis. KumpulanAI), lalu klik Submit.",
+                "Salin kunci berawalan 'gsk_...' dan tempel di kolom kunci di bawah."
+            )
         ),
         AiProvider(
             id = "openrouter",
@@ -213,7 +231,14 @@ object AiCatalog {
                 AiModelOption("deepseek/deepseek-r1:free", "DeepSeek R1 (Free)")
             ),
             isFreeTier = true,
-            isOpenWeights = true
+            isOpenWeights = true,
+            keyHelpUrl = "https://openrouter.ai/keys",
+            tierNote = "Banyak model :free tanpa saldo · Cocok model terbuka",
+            keySteps = listOf(
+                "Buka OpenRouter lewat tombol 'Ambil Key' dan login memakai Google/GitHub.",
+                "Klik 'Create Key', masukkan nama kunci, lalu konfirmasi.",
+                "Salin kunci berawalan 'sk-or-...' dan tempelkan ke kolom di bawah."
+            )
         ),
         AiProvider(
             id = "venice",
@@ -227,7 +252,14 @@ object AiCatalog {
                 AiModelOption("dolphin-2.9.2-qwen2-72b", "Dolphin Qwen2 72B"),
                 AiModelOption("mistral-31-24b", "Mistral Small 3.1 24B")
             ),
-            isOpenWeights = true
+            isOpenWeights = true,
+            keyHelpUrl = "https://venice.ai/settings/api",
+            tierNote = "Open-weights privat · Akun Pro / kredit API",
+            keySteps = listOf(
+                "Masuk ke akun Venice AI lalu buka Settings → API.",
+                "Klik 'Generate New API Key' untuk membuat token baru.",
+                "Salin token yang muncul lalu tempel di kolom bawah."
+            )
         ),
         AiProvider(
             id = "nvidia",
@@ -241,7 +273,14 @@ object AiCatalog {
                 AiModelOption("nvidia/llama-3.1-nemotron-70b-instruct", "Nemotron 70B")
             ),
             isFreeTier = true,
-            isOpenWeights = true
+            isOpenWeights = true,
+            keyHelpUrl = "https://build.nvidia.com/",
+            tierNote = "Kredit gratis developer NVIDIA",
+            keySteps = listOf(
+                "Buka build.nvidia.com dan masuk/daftar akun NVIDIA gratis.",
+                "Pilih salah satu model lalu klik 'Get API Key' → 'Generate Key'.",
+                "Salin kunci berawalan 'nvapi-...' dan tempel di bawah."
+            )
         ),
         AiProvider(
             id = "cerebras",
@@ -254,7 +293,14 @@ object AiCatalog {
                 AiModelOption("llama-3.3-70b", "Llama 3.3 70B"),
                 AiModelOption("llama3.1-8b", "Llama 3.1 8B")
             ),
-            isFreeTier = true
+            isFreeTier = true,
+            keyHelpUrl = "https://cloud.cerebras.ai/",
+            tierNote = "Gratis kuota harian · Token super cepat",
+            keySteps = listOf(
+                "Masuk ke cloud.cerebras.ai dengan akun Google Anda.",
+                "Buka menu 'API Keys' di sidebar lalu klik 'Generate API Key'.",
+                "Salin kunci dan tempelkan di kolom bawah."
+            )
         ),
         AiProvider(
             id = "sambanova",
@@ -267,7 +313,14 @@ object AiCatalog {
                 AiModelOption("Meta-Llama-3.3-70B-Instruct", "Llama 3.3 70B"),
                 AiModelOption("DeepSeek-R1-Distill-Llama-70B", "DeepSeek R1 Distill 70B")
             ),
-            isFreeTier = true
+            isFreeTier = true,
+            keyHelpUrl = "https://cloud.sambanova.ai/apis",
+            tierNote = "Kuota developer gratis",
+            keySteps = listOf(
+                "Buka SambaNova Cloud dan masuk dengan akun Google/email.",
+                "Masuk ke menu APIs lalu buat API Key baru.",
+                "Salin kunci dan tempelkan ke kolom di bawah."
+            )
         ),
         AiProvider(
             id = "github",
@@ -282,7 +335,14 @@ object AiCatalog {
                 AiModelOption("Meta-Llama-3.1-70B-Instruct", "Llama 3.1 70B")
             ),
             isFreeTier = true,
-            supportsVision = true
+            supportsVision = true,
+            keyHelpUrl = "https://github.com/settings/tokens",
+            tierNote = "Gratis pakai akun GitHub · Mendukung GPT-4o",
+            keySteps = listOf(
+                "Login ke GitHub lalu buka Settings → Developer settings → Personal access tokens (Fine-grained).",
+                "Buat token baru dan pastikan izin 'Models: Read-only' diaktifkan.",
+                "Salin token berawalan 'github_pat_...' dan tempel di sini."
+            )
         ),
         AiProvider(
             id = "hf-chat",
@@ -296,7 +356,14 @@ object AiCatalog {
                 AiModelOption("Qwen/Qwen2.5-72B-Instruct", "Qwen 2.5 72B")
             ),
             isFreeTier = true,
-            isOpenWeights = true
+            isOpenWeights = true,
+            keyHelpUrl = "https://huggingface.co/settings/tokens",
+            tierNote = "Gratis pakai token hf_... (sama dengan Studio Gambar)",
+            keySteps = listOf(
+                "Buat akun gratis di huggingface.co lalu buka Settings → Access Tokens.",
+                "Klik 'Create new token', pilih tipe Fine-grained, dan centang 'Make calls to Inference Providers'.",
+                "Salin token berawalan 'hf_...' lalu tempel di kolom bawah."
+            )
         ),
         AiProvider(
             id = "deepseek",
@@ -373,7 +440,8 @@ object AiCatalog {
                 AiModelOption("mistral-large-latest", "Mistral Large")
             ),
             isFreeTier = true,
-            isOpenWeights = true
+            isOpenWeights = true,
+            keyHelpUrl = "https://console.mistral.ai/api-keys"
         ),
         AiProvider(
             id = "cohere",

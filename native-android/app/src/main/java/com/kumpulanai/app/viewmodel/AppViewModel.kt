@@ -32,6 +32,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var hasServerGeminiKey by mutableStateOf(false)
         private set
+    var isServerReachable by mutableStateOf<Boolean?>(null)
+        private set
+    var serverStatusText by mutableStateOf("Memeriksa koneksi...")
+        private set
 
     var apiKeys by mutableStateOf(storage.loadApiKeys())
         private set
@@ -201,7 +205,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun checkServer() {
         viewModelScope.launch {
             val res = apiClient.checkServerStatus(serverBaseUrl)
+            isServerReachable = res.ok
             hasServerGeminiKey = res.ok && res.message.contains("Gemini bawaan")
+            serverStatusText = res.message
         }
     }
 
@@ -391,9 +397,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val replyMsg = finalReply ?: ChatMessage(
                     id = "msg_${System.currentTimeMillis() + 1}",
                     role = "assistant",
-                    content = "**Gagal memproses permintaan:** $lastErr",
+                    content = lastErr?.ifBlank { null } ?: "Gagal menghubungi penyedia AI. Periksa kunci API atau koneksi internet Anda.",
                     providerId = primaryTarget.providerId,
-                    modelId = primaryTarget.modelId
+                    modelId = primaryTarget.modelId,
+                    isError = true
                 )
                 updateCurrentSession {
                     it.copy(messages = it.messages + replyMsg, updatedAt = System.currentTimeMillis())

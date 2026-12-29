@@ -4,6 +4,7 @@ import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+import http from 'http';
 
 dotenv.config();
 
@@ -1340,6 +1341,7 @@ async function startServer() {
   // Mount Vite middleware in dev or serve built assets in production
   const distDir = path.resolve(process.cwd(), 'dist');
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);
+  const httpServer = http.createServer(app);
 
   if (isProd) {
     app.use(express.static(distDir));
@@ -1347,15 +1349,44 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    const enableHmr = process.env.ENABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: enableHmr ? { server: httpServer } : false,
+        ws: enableHmr ? { server: httpServer } : false,
+        watch: enableHmr ? {} : null,
+      },
       appType: 'spa',
     });
+
+    if (!enableHmr) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const result = await vite.transformRequest('/@vite/client');
+          if (!result?.code) {
+            return next();
+          }
+          const safeClientCode = result.code
+            .replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* Vite HMR WebSocket disabled */'
+            )
+            .replace(/wsTransport\.send\(data\);/g, 'return;');
+          res.setHeader('Content-Type', 'application/javascript');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.send(safeClientCode);
+        } catch {
+          next();
+        }
+      });
+    }
+
     app.use(vite.middlewares);
   }
 
   const PORT = Number(process.env.PORT) || 3000;
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Kumpulan AI server running on port ${PORT}`);
   });
 }

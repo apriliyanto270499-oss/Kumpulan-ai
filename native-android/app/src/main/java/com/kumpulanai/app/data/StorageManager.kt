@@ -170,6 +170,7 @@ class StorageManager(context: Context) {
                         if (m.providerId != null) put("providerId", m.providerId)
                         if (m.modelId != null) put("modelId", m.modelId)
                         if (m.fallbackFrom != null) put("fallbackFrom", m.fallbackFrom)
+                        if (m.isError) put("isError", true)
 
                         val sArr = JSONArray()
                         m.sources.forEach { src ->
@@ -235,17 +236,21 @@ class StorageManager(context: Context) {
                         )
                     )
                 }
+                val contentText = m.optString("content", "")
+                val isErr = m.optBoolean("isError", false) ||
+                    contentText.startsWith("**Gagal memproses permintaan:**")
                 messages.add(
                     ChatMessage(
                         id = m.optString("id", "msg_${System.currentTimeMillis()}_$j"),
                         role = m.optString("role", "user"),
-                        content = m.optString("content", ""),
+                        content = contentText,
                         timestamp = m.optLong("timestamp", System.currentTimeMillis()),
                         providerId = m.optString("providerId").ifBlank { null },
                         modelId = m.optString("modelId").ifBlank { null },
                         parallelReplies = pReplies,
                         sources = sources,
-                        fallbackFrom = m.optString("fallbackFrom").ifBlank { null }
+                        fallbackFrom = m.optString("fallbackFrom").ifBlank { null },
+                        isError = isErr
                     )
                 )
             }
